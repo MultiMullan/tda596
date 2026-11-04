@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"time"
 )
@@ -39,9 +41,8 @@ func main() {
 		if err != nil {
 			log.Printf("failed to accept connection: %v", err)
 			<-tokenChannel // Release the token back to the channel.
-			/*Sleep for 100 milliseconds before retrying to avoid busy looping on errors.
-			A little overkill for only maximum 10 connections but if all accepts fail instantly
-			you could run out of file descriptors (EMFILE)*/
+			// Accept can fail repeatedly and instantly (e.g. EMFILE: out of file descriptors).
+			// Back off briefly instead of retrying in a tight loop that burns CPU and floods the log.
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
@@ -52,10 +53,24 @@ func main() {
 
 func handle(conn net.Conn, tokenChannel chan struct{}) {
 
-	defer conn.Close()                // Ensure that the connection is closed when the function returns.
 	defer func() { <-tokenChannel }() // Release the token back to the channel.
+	defer conn.Close()                // Ensure that the connection is closed when the function returns.
 
-	time.Sleep(5 * time.Second) // TEMP: test the limit, remove later
+	/*wraps the connection in a buffered reader.
+	It grabs bytes from the socket in chunks, so the parser
+	can read line by line without a system call per byte.*/
+	reader := bufio.NewReader(conn)
+
+	/*Reads a single HTTP request from the connection.
+	Returns a pointer to the parsed request and an error, if any.*/
+	req, err := http.ReadRequest(reader)
+	if err != nil {
+		log.Printf("failed to read request: %v", err)
+		writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if the request is malformed.
+		return
+	}
+
+	log.Printf("received request: %s %s", req.Method, req.URL.Path) //See what request we got
 
 	// HTTP response to send back to the client. It includes the status line, headers, and body.
 	// We use \r & \n to terminate lines in the HTTP response, as per the HTTP specification.
@@ -68,8 +83,17 @@ func handle(conn net.Conn, tokenChannel chan struct{}) {
 	// Write the response to the connection. If there is an error while writing, log the error.
 	// The response is converted to a byte slice before being sent.
 	// Returns the number of bytes written and an error value. We ignore the number of bytes written here with "_".
-	_, err := conn.Write([]byte(response))
+	_, err = conn.Write([]byte(response))
 	if err != nil {
 		log.Printf("failed to write response: %v", err)
+	}
+}
+
+func writeStatus(conn net.Conn, code int) {
+	text := http.StatusText(code)
+	response := fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", code, text, len(text), text)
+	_, err := conn.Write([]byte(response))
+	if err != nil {
+		log.Printf("failed to write status response: %v", err)
 	}
 }
