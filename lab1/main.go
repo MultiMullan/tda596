@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+const maxConcurrent = 10 // Maximum number of concurrent connections allowed.
+
 func main() {
 
 	// Check if the user provided a port number as a command-line argument. If not, print usage information and exit.
@@ -26,11 +28,17 @@ func main() {
 	}
 	log.Printf("listening on :%s", port)
 
+	// Create a buffered channel to limit the number of concurrent connections.
+	tokenChannel := make(chan struct{}, maxConcurrent)
+
 	// Enter an infinite loop to accept incoming connections.
 	for {
+		tokenChannel <- struct{}{} // Acquire a token from the channel.
+
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Printf("failed to accept connection: %v", err)
+			<-tokenChannel // Release the token back to the channel.
 			/*Sleep for 100 milliseconds before retrying to avoid busy looping on errors.
 			A little overkill for only maximum 10 connections but if all accepts fail instantly
 			you could run out of file descriptors (EMFILE)*/
@@ -38,13 +46,16 @@ func main() {
 			continue
 		}
 		// Handle the connection in a new goroutine to allow multiple connections to be processed concurrently.
-		go handle(conn)
+		go handle(conn, tokenChannel)
 	}
 }
 
-func handle(conn net.Conn) {
-	// Ensure that the connection is closed when the function returns.
-	defer conn.Close()
+func handle(conn net.Conn, tokenChannel chan struct{}) {
+
+	defer conn.Close()                // Ensure that the connection is closed when the function returns.
+	defer func() { <-tokenChannel }() // Release the token back to the channel.
+
+	time.Sleep(5 * time.Second) // TEMP: test the limit, remove later
 
 	// HTTP response to send back to the client. It includes the status line, headers, and body.
 	// We use \r & \n to terminate lines in the HTTP response, as per the HTTP specification.
