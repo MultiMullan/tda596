@@ -72,21 +72,15 @@ func handle(conn net.Conn, tokenChannel chan struct{}) {
 
 	log.Printf("received request: %s %s", req.Method, req.URL.Path) //See what request we got
 
-	// HTTP response to send back to the client. It includes the status line, headers, and body.
-	// We use \r & \n to terminate lines in the HTTP response, as per the HTTP specification.
-	response := "HTTP/1.1 200 OK\r\n" +
-		"Content-Type: text/plain\r\n" +
-		"Content-Length: 6\r\n" +
-		"\r\n" +
-		"hello\n"
-
-	// Write the response to the connection. If there is an error while writing, log the error.
-	// The response is converted to a byte slice before being sent.
-	// Returns the number of bytes written and an error value. We ignore the number of bytes written here with "_".
-	_, err = conn.Write([]byte(response))
-	if err != nil {
-		log.Printf("failed to write response: %v", err)
+	switch req.Method {
+	case http.MethodGet:
+		handleGet(conn, req)
+	case http.MethodPost:
+		handlePost(conn, req)
+	default:
+		writeStatus(conn, http.StatusNotImplemented) // Send a 501 Not Implemented response for unsupported methods.
 	}
+
 }
 
 func writeStatus(conn net.Conn, code int) {
@@ -96,4 +90,25 @@ func writeStatus(conn net.Conn, code int) {
 	if err != nil {
 		log.Printf("failed to write status response: %v", err)
 	}
+}
+
+func handleGet(conn net.Conn, req *http.Request) {
+	// HTTP response to send back to the client. It includes the status line, headers, and body.
+	// We use \r & \n to terminate lines in the HTTP response, as per the HTTP specification.
+	response := "HTTP/1.1 200 OK\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"Content-Length: 6\r\n" +
+		"\r\n" +
+		"hello\n"
+
+	// The response is converted to a byte slice before being sent.
+	// Returns the number of bytes written and an error value. We ignore the number of bytes written here with "_".
+	_, err := conn.Write([]byte(response))
+	if err != nil {
+		log.Printf("failed to write response: %v", err)
+	}
+}
+
+func handlePost(conn net.Conn, req *http.Request) {
+	writeStatus(conn, http.StatusOK) // Send a 200 OK response for POST requests.
 }
