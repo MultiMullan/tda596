@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,6 +29,11 @@ var contentTypes = map[string]string{
 	".jpeg": "image/jpeg",
 	".gif":  "image/gif",
 }
+
+var (
+	locksMu   sync.Mutex                       // Mutex for the map itself
+	fileLocks = make(map[string]*sync.RWMutex) // One read/write lock per file path
+)
 
 func main() {
 
@@ -121,17 +129,53 @@ func writeResponse(conn net.Conn, code int, contentType string, body []byte) {
 	}
 }
 
+func getLock(filePath string) *sync.RWMutex {
+	locksMu.Lock()
+	defer locksMu.Unlock()
+
+	lock, exists := fileLocks[filePath]
+	if !exists {
+		lock = &sync.RWMutex{}
+		fileLocks[filePath] = lock
+	}
+	return lock
+}
+
+/*
+We defer right before the disk read which is exactly what we want mutex for.
+When the function returns, the defer statement will release the read lock.
+*/
+func readFileLocked(filePath string) ([]byte, error) {
+	lock := getLock(filePath)
+	lock.RLock()
+
+	defer lock.RUnlock() // runs when readFileLocked returns, i.e after ReadFile, releasing the read lock.
+	return os.ReadFile(filePath)
+}
+
+/*
+We defer right before the disk write which is exactly what we want mutex for.
+When the function returns, the defer statement will release the write lock.
+*/
+func writeFileLocked(filePath string, data []byte) error {
+	lock := getLock(filePath)
+	lock.Lock()
+
+	defer lock.Unlock()
+	return os.WriteFile(filePath, data, 0644)
+}
+
 func handleGet(conn net.Conn, req *http.Request) {
-	ext := filepath.Ext(req.URL.Path)
-	contentType, ok := contentTypes[ext]
+	contentType, ok := checkFileExt(conn, req)
 	if !ok {
-		writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if the file extension is not supported.
-		return
+		return // If the file extension is not supported, return early.
 	}
 
 	// Clean the requested file path to prevent directory traversal attacks and construct the full file path.
 	filePath := filepath.Join(rootDir, filepath.Clean("/"+req.URL.Path))
-	data, err := os.ReadFile(filePath)
+
+	// Read the file from the specified path with a read lock to prevent concurrent writes while reading.
+	data, err := readFileLocked(filePath)
 
 	if err != nil {
 		/* asks "is this error somewhere inside the  'file doesn't exist' error)"
@@ -139,7 +183,7 @@ func handleGet(conn net.Conn, req *http.Request) {
 		if errors.Is(err, fs.ErrNotExist) {
 			writeStatus(conn, http.StatusNotFound) // Send a 404 Not Found response if the file does not exist.
 		} else {
-			writeStatus(conn, http.StatusInternalServerError) // Send a 500 Internal Server Error response for other errors.
+			writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response for other errors.
 		}
 		return
 	}
@@ -148,22 +192,37 @@ func handleGet(conn net.Conn, req *http.Request) {
 }
 
 func handlePost(conn net.Conn, req *http.Request) {
-	writeStatus(conn, http.StatusOK) // Send a 200 OK response for POST requests.
-}
-
-/*
-text := http.StatusText(code)
-	response := fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", code, text, len(text), text)
-	_, err := conn.Write([]byte(response))
-	if err != nil {
-		log.Printf("failed to write status response: %v", err)
+	_, ok := checkFileExt(conn, req)
+	if !ok {
+		return // If the file extension is not supported, return early.
 	}
 
+	// Clean the requested file path to prevent directory traversal attacks and construct the full file path.
+	filePath := filepath.Join(rootDir, filepath.Clean("/"+req.URL.Path))
 
-	// HTTP response to send back to the client. It includes the status line, headers, and body.
-	// We use \r & \n to terminate lines in the HTTP response, as per the HTTP specification.
-	response := "HTTP/1.1 200 OK\r\n" +
-		"Content-Type: text/plain\r\n" +
-		"Content-Length: 6\r\n" +
-		"\r\n" +
-		"hello\n"*/
+	// Read the request body
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if reading the request body fails.
+		return
+	}
+
+	err = writeFileLocked(filePath, body)
+	if err != nil {
+		writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if writing to the file fails.
+		return
+	}
+
+	writeStatus(conn, http.StatusOK) // Send a 200 OK response if the file was written successfully.
+}
+
+func checkFileExt(conn net.Conn, req *http.Request) (string, bool) {
+	ext := filepath.Ext(req.URL.Path)
+	ext = strings.ToLower(ext) // Normalize the file extension to lowercase for consistent matching.
+	contentType, ok := contentTypes[ext]
+	if !ok {
+		writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if the file extension is not supported.
+		return "", false
+	}
+	return contentType, true
+}
