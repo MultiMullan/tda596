@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const ioTimeout = 10 * time.Second // Timeout for I/O operations to prevent hanging connections.
+
 const rootDir = "www" // Root directory for serving files.
 
 const maxConcurrent = 10 // Maximum number of concurrent connections allowed.
@@ -83,6 +85,10 @@ func handle(conn net.Conn, tokenChannel chan struct{}) {
 
 	defer func() { <-tokenChannel }() // Release the token back to the channel.
 	defer conn.Close()                // Ensure that the connection is closed when the function returns.
+
+	// Set a deadline for I/O operations to prevent hanging connections.
+	conn.SetReadDeadline(time.Now().Add(ioTimeout))
+	conn.SetWriteDeadline(time.Now().Add(ioTimeout))
 
 	/*wraps the connection in a buffered reader.
 	It grabs bytes from the socket in chunks, so the parser

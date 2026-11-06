@@ -13,3 +13,24 @@ curl -v --data 'x' http://localhost:8080/evil.sh
 curl -v --path-as-is --data 'gotcha' http://localhost:8080/../evil.txt
 ls evil.txt www/evil.txt
 
+** TESTING DATA RACES**
+go run -race . 8080
+
+mkdir -p /tmp/dstest && cd /tmp/dstest
+base64 /dev/urandom | head -c 5000000 > big1.txt
+base64 /dev/urandom | head -c 5000000 > big2.txt
+sha256sum big1.txt big2.txt
+curl -s --data-binary @big1.txt localhost:8080/shared.txt > /dev/null
+
+**Test for mutex**
+for i in $(seq 1 20); do
+  curl -s --data-binary @big1.txt localhost:8080/shared.txt > /dev/null &
+  curl -s --data-binary @big2.txt localhost:8080/shared.txt > /dev/null &
+  curl -s localhost:8080/shared.txt -o get_$i.txt &
+done
+wait
+sha256sum get_*.txt | awk '{print $1}' | sort | uniq -c
+
+**Test for idle clients eating tokens**
+for i in $(seq 1 10); do sleep 60 | nc localhost 8080 & done
+curl -v http://localhost:8080/index.html
