@@ -88,7 +88,6 @@ func handle(conn net.Conn, tokenChannel chan struct{}) {
 
 	// Set a deadline for I/O operations to prevent hanging connections.
 	conn.SetReadDeadline(time.Now().Add(ioTimeout))
-	conn.SetWriteDeadline(time.Now().Add(ioTimeout))
 
 	/*wraps the connection in a buffered reader.
 	It grabs bytes from the socket in chunks, so the parser
@@ -122,6 +121,7 @@ func writeStatus(conn net.Conn, code int) {
 }
 
 func writeResponse(conn net.Conn, code int, contentType string, body []byte) {
+	conn.SetWriteDeadline(time.Now().Add(ioTimeout))
 	response := fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n", code, http.StatusText(code), contentType, len(body))
 	_, err := conn.Write([]byte(response))
 	if err != nil {
