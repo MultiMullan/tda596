@@ -1,0 +1,9 @@
+Starta server: 
+    ./http_server 9000
+
+open new terminal:
+    Test the GET
+        curl -i http://localhost:9000/test.txt
+    Test the POST
+    curl -i -X POST -d "Hello from POST" http://localhost:9000/test.txt
+
