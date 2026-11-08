@@ -8,6 +8,7 @@ import (
 )
 
 const maxClients = 10
+var broker = NewBroker()
 
 func main() {
 
@@ -31,6 +32,7 @@ func main() {
 	fmt.Println(portNumber)
 
 	// create a tcp Listener
+
 	listener, err := net.Listen("tcp", ":"+port)
 	if err != nil {
 		fmt.Println("The server is not able to start a server.")
@@ -48,7 +50,7 @@ func main() {
 
 		conn, err := listener.Accept()
 		if err != nil {
-			fmt.Println("accpet the error")
+			fmt.Println("Failed to accept connection:", err)
 			return
 		}
 
