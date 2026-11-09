@@ -22,6 +22,10 @@ const rootDir = "www" // Root directory for serving files.
 
 const maxConcurrent = 10 // Maximum number of concurrent connections allowed.
 
+const queueSize = 16 // Maximum messages waiting per subscription.
+
+const pollTimeout = 30 * time.Second
+
 // Map of file extensions to their corresponding content types for serving static files.
 var contentTypes = map[string]string{
 	".html": "text/html",
@@ -231,4 +235,105 @@ func checkFileExt(conn net.Conn, req *http.Request) (string, bool) {
 		return "", false
 	}
 	return contentType, true
+}
+
+//------------------------------ pub sub broker --------------------------------------------
+
+type message struct {
+	seq  int    // Sequence number of the message
+	body []byte // Body of the message
+}
+
+type subscriber struct {
+	queue chan message // Buffered channel to hold messages for the subscriber
+}
+
+type topic struct {
+	subs    map[int]*subscriber // Map of subscriber IDs to subscriber instances for this topic
+	nextSeq int                 // Next sequence number to assign to a message for this topic
+}
+
+type broker struct {
+	mu      sync.Mutex                     // One lock for the whole broker
+	topics  map[string]map[int]*subscriber // Map of topics to their subscribers, where each topic has a map of subscriber IDs to subscriber instances.
+	nextID  int                            // Next subscriber ID to hand out
+	nextSeq int                            // Next sequence number to assign to a message
+}
+
+// Global broker instance for managing topics and subscribers.
+var pubsub = &broker{topics: make(map[string]map[int]*subscriber)}
+
+func (b *broker) subscribe(topic string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	// Create a new subscriber with a buffered channel for messages.
+	sub := &subscriber{queue: make(chan message, queueSize)}
+
+	// Initialize the topic if it doesn't exist.
+	if _, exists := b.topics[topic]; !exists {
+		b.topics[topic] = make(map[int]*subscriber)
+	}
+
+	// Assign a unique ID to the subscriber and add it to the topic's subscriber map.
+	id := b.nextID
+	b.nextID++
+	b.topics[topic][id] = sub
+
+	return id
+}
+
+func (b *broker) unsubscribe(topic string, id int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	// Check if the topic exists and if the subscriber ID is valid.
+	if subs, exists := b.topics[topic]; exists {
+		if sub, ok := subs[id]; ok {
+			close(sub.queue) // Close the subscriber's message queue to signal that no more messages will be sent.
+			delete(subs, id) // Remove the subscriber from the topic's subscriber map.
+
+			if len(subs) == 0 {
+				delete(b.topics, topic) // If there are no more subscribers for the topic, remove the topic from the broker.
+			}
+
+			return true // Return true to indicate successful unsubscription.
+		}
+	}
+	return false // Return false if the subscriber ID does not exist for the topic.
+
+}
+
+func (b *broker) publish(topic string, body []byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	// Increment the sequence number for the new message.
+	b.nextSeq++
+	msg := message{seq: b.nextSeq, body: body}
+
+	// Send the message to all subscribers of the topic.
+	if subs, exists := b.topics[topic]; exists {
+		for _, sub := range subs {
+			select {
+			case sub.queue <- msg: // Try to send the message to the subscriber's queue.
+			default:
+				// If the subscriber's queue is full, drop the message for that subscriber.
+				log.Printf("subscriber queue full, dropping message for topic %s", topic)
+			}
+		}
+	}
+}
+
+func (b *broker) queueFor(topic string, id int) (chan message, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	// Check if the topic exists and if the subscriber ID is valid.
+	if subs, exists := b.topics[topic]; exists {
+		if sub, ok := subs[id]; ok {
+			return sub.queue, true // Return the subscriber's message queue.
+		}
+	}
+	return nil, false // Return false if the topic or subscriber ID does not exist.
 }
