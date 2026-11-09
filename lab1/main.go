@@ -87,8 +87,15 @@ func main() {
 
 func handle(conn net.Conn, tokenChannel chan struct{}) {
 
-	defer func() { <-tokenChannel }() // Release the token back to the channel.
-	defer conn.Close()                // Ensure that the connection is closed when the function returns.
+	released := false
+	release := func() {
+		if !released { // only the first call does anything
+			released = true
+			<-tokenChannel
+		}
+	}
+	defer release()    // Ensure that the token is released back to the channel when the function returns.
+	defer conn.Close() // Ensure that the connection is closed when the function returns.
 
 	// Set a deadline for I/O operations to prevent hanging connections.
 	conn.SetReadDeadline(time.Now().Add(ioTimeout))
@@ -116,6 +123,11 @@ func handle(conn net.Conn, tokenChannel chan struct{}) {
 		handlePost(conn, req)
 	default:
 		writeStatus(conn, http.StatusNotImplemented) // Send a 501 Not Implemented response for unsupported methods.
+	}
+
+	switch req.URL.Path {
+	case "/subscribe", "/unsubscribe", "/publish", "/events":
+		handleBroker(conn, req, release) // Handle pub/sub broker requests.
 	}
 
 }
@@ -336,4 +348,101 @@ func (b *broker) queueFor(topic string, id int) (chan message, bool) {
 		}
 	}
 	return nil, false // Return false if the topic or subscriber ID does not exist.
+}
+
+func checkHTTPMethodPost(conn net.Conn, req *http.Request) bool {
+	if req.Method != http.MethodPost {
+		writeStatus(conn, http.StatusNotImplemented) // Send a 501 Not Implemented response if the method is not POST.
+		return false
+	}
+	return true
+}
+
+func handleBroker(conn net.Conn, req *http.Request, release func()) {
+	q := req.URL.Query() // Parse the query parameters from the request URL like "topic=news&id=1"
+	topic := q.Get("topic")
+	if topic == "" {
+		writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if the topic parameter is missing.
+		return
+	}
+
+	switch req.URL.Path {
+	case "/subscribe": // Method must be POST
+		if !checkHTTPMethodPost(conn, req) {
+			return
+		}
+
+		id := pubsub.subscribe(topic)
+		writeResponse(conn, http.StatusOK, "text/plain", []byte(fmt.Sprintf("%d", id))) // Return the subscriber ID to the client.
+
+	case "/unsubscribe":
+		if !checkHTTPMethodPost(conn, req) {
+			return
+		}
+		idStr := q.Get("id")
+		if idStr == "" {
+			writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if the id parameter is missing.
+			return
+		}
+		var id int
+		fmt.Sscanf(idStr, "%d", &id) // Parse the subscriber ID from the query parameter.
+		if pubsub.unsubscribe(topic, id) {
+			writeStatus(conn, http.StatusOK) // Send a 200 OK response if unsubscription was successful.
+		} else {
+			writeStatus(conn, http.StatusNotFound) // Send a 404 Not Found response if the subscriber ID does not exist for the topic.
+		}
+
+	case "/publish": // Method must be POST
+		if !checkHTTPMethodPost(conn, req) {
+			return
+		}
+
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if reading the request body fails.
+			return
+		}
+		pubsub.publish(topic, body)
+		writeStatus(conn, http.StatusOK) // Send a 200 OK response after publishing the message.
+
+	case "/events": // Method must be GET
+		if req.Method != http.MethodGet {
+			writeStatus(conn, http.StatusNotImplemented) // Send a 501 Not Implemented response if the method is not GET.
+			return
+		}
+
+		idStr := q.Get("id")
+		if idStr == "" {
+			writeStatus(conn, http.StatusBadRequest) // Send a 400 Bad Request response if the id parameter is missing.
+			return
+		}
+		var id int
+		fmt.Sscanf(idStr, "%d", &id)           // Parse the subscriber ID from the query parameter.
+		handleEvents(conn, topic, id, release) // Handle the event polling for the subscriber.
+
+	default:
+		writeStatus(conn, http.StatusNotFound) // Send a 404 Not Found response for unsupported paths.
+	}
+}
+
+func handleEvents(conn net.Conn, topic string, id int, release func()) {
+	queue, ok := pubsub.queueFor(topic, id)
+	if !ok {
+		writeStatus(conn, http.StatusNotFound) // Send a 404 Not Found response if the subscriber ID does not exist for the topic.
+		return
+	}
+
+	release() // From here we only wait, so release the token
+
+	select {
+	case msg, ok := <-queue:
+		if !ok {
+			writeStatus(conn, http.StatusGone) // Send a 410 Gone response if the subscriber's queue has been closed.
+			return
+		}
+		writeResponse(conn, http.StatusOK, "text/plain", msg.body) // Send the message body to the client.
+
+	case <-time.After(pollTimeout):
+		writeStatus(conn, http.StatusNoContent) // Send a 204 No Content response if no messages are received within the poll timeout.
+	}
 }
