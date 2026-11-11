@@ -180,3 +180,121 @@ Especially in conjunction with the no upload file size limit, an attacker could 
 - The publish method also loops over every subscriber while holding the lock. For this lab it won't be an issue but if a topic would scale a lot and reach say 1 000 000 subscribers this loop would start to take time and would have to be revisited.
 - There is also an issue where you can have subscribers who never unsubscribe, like a client that crashes or just disappers. They stay forever and could end up taking unecessary memory from the server.
 - While there are currently only 10 slots available the number of long polls has no limit. It releases back the slot while it waits. If an attacker makes enough long polls that wait and keeps the connection open the OS could run out of file descriptors causing Accept() to no longer accept new connections.
+
+
+# AWS EC2 Deployment Commands
+
+## 1. Update and install Docker
+
+```bash
+sudo yum update -y
+sudo yum install docker -y
+```
+
+## 2. Start and enable Docker
+
+```bash
+sudo systemctl start docker
+sudo systemctl enable docker
+```
+
+## 3. Check Docker installation
+
+```bash
+sudo docker --version
+```
+
+## 4. Download Docker image from Docker Hub
+
+```bash
+sudo docker pull <user>/lab1-http-server:v1
+```
+
+## 5. Check downloaded images
+
+```bash
+sudo docker images
+```
+
+## 6. Run the container
+
+```bash
+sudo docker run -d \
+  --name lab1-server \
+  -p 8080:8080 \
+  <user>/lab1-http-server:v1
+```
+
+## 7. Check running containers
+
+```bash
+sudo docker ps
+```
+
+## 8. Check container logs
+
+```bash
+sudo docker logs lab1-server
+```
+
+## 9. Test HTTP requests
+
+### GET
+
+```bash
+curl -i http://localhost:8080
+curl -i http://localhost:8080/test.txt
+```
+
+### POST
+
+```bash
+curl -i -X POST http://localhost:8080/test.txt -d "Hello from AWS"
+```
+
+### PUT
+
+```bash
+curl -i -X PUT http://localhost:8080/test.txt
+```
+
+### DELETE
+
+```bash
+curl -i -X DELETE http://localhost:8080/test.txt
+```
+
+## 10. Check all containers
+
+```bash
+sudo docker ps -a
+```
+
+## 11. Stop the container
+
+```bash
+sudo docker stop lab1-server
+```
+
+## 12. Restart the container
+
+```bash
+sudo docker start lab1-server
+```
+
+## 13. Remove the container (optional)
+
+```bash
+sudo docker stop lab1-server
+sudo docker rm lab1-server
+```
+
+## 14. Access the server externally
+
+```bash
+curl -i http://YOUR_PUBLIC_IP:8080/test.txt
+```
+
+Replace `YOUR_PUBLIC_IP` with your EC2 Public IPv4 address.
+
+**Note:** Allow inbound TCP traffic on port 8080 in the EC2 Security Group.
