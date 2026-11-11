@@ -1,4 +1,3 @@
-
 package main
 
 import (
@@ -6,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 )
 
 func sendResponse(conn net.Conn, status int, contentType string, body []byte) error {
 
+	conn.SetWriteDeadline(time.Now().Add(ioTimeout)) // Set a write deadline for the response
 	writer := bufio.NewWriter(conn)
 
 	// Write HTTP status line.

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 )
+
 // Subscriber represents a client subscribed to a topic.
 type Subscriber struct {
 	subId    int

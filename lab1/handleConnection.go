@@ -12,12 +12,15 @@ import (
 	"time"
 )
 
-func handleConnection(conn net.Conn) {
+func handleConnection(conn net.Conn, release func()) {
 
 	defer conn.Close()
 
 	// create a bufio.reader from the client connection
 	reader := bufio.NewReader(conn)
+
+	// Idle or slow clients cant hold a slot forever
+	conn.SetReadDeadline(time.Now().Add(ioTimeout))
 
 	// Parse the http request
 	request, err := http.ReadRequest(reader)
@@ -60,6 +63,7 @@ func handleConnection(conn net.Conn) {
 			}
 			// Wait for a message, with a 30-second timeout
 			// Wait for a message, unsubscribe notification, or timeout.
+			release() // Release the slot before waiting for a message
 			message, received, unsubscribed := broker.ReceiveWithTimeout(idInt, 30*time.Second)
 
 			if unsubscribed {
@@ -88,6 +92,10 @@ func handleConnection(conn net.Conn) {
 			}
 
 			sendResponse(conn, 200, "application/json", jsonData)
+			return
+
+		case "/subscribe", "/unsubscribe", "/publish": // Broker endpoints should not be accessed with GET
+			sendResponse(conn, 501, "text/plain", []byte("Not Implemented\n"))
 			return
 
 		default:
@@ -150,7 +158,7 @@ func handleConnection(conn net.Conn) {
 
 			}
 			success := broker.Unsubscribe(topic, idInt)
-			if !success{
+			if !success {
 				sendResponse(conn, 404, "text/plain", []byte("Not Found\n"))
 				return
 			}
@@ -178,6 +186,10 @@ func handleConnection(conn net.Conn) {
 			}
 			broker.Publish(topic, string(body))
 			sendResponse(conn, 200, "text/plain", []byte("Message published successfully\n"))
+			return
+
+		case "/events":
+			sendResponse(conn, 501, "text/plain", []byte("Not Implemented\n"))
 			return
 
 		default:

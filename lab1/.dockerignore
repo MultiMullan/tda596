@@ -1,0 +1,7 @@
+# Things that should not be sent into the image build
+.git
+.vscode
+www/
+http_server
+*.md
+docker-test.sh

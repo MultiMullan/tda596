@@ -111,6 +111,10 @@ The broker uses a mutex to protect shared state when multiple publishers and sub
 
 Each subscriber has a buffered message channel with a capacity of 10. Publishing does not block when a subscriber's queue is full; the message is skipped for that subscriber.
 
+Long polls return their slot before they wait meaning the server has a slot it can use to serve another connection.
+
+We set read/write deadlines as well so an attacker can't establish 10 connections and then just idle and freeze the server. However, the attacker could establish 10 connections 10 seconds at a time so it doesn't prevent it but rather limit it.
+
 ## Atomic File Updates
 
 POST requests write data to a temporary file first.
@@ -144,3 +148,35 @@ go test -race -count=1 ./...
 ```
 
 The tests include concurrent publishing and verify message sequence numbers and delivery order.
+
+## Docker
+
+To run the app in Docker you can use
+
+```bash
+docker build -t lab1-http-server .
+```
+
+And then
+
+```bash
+docker run -p 8080:8080 lab1-http-server
+```
+
+You can also run some tests in Docker
+
+```bash
+./docker-test.sh
+```
+
+The test includes a long polling and timeout test so you can add the --quick flag to skip these tests.
+
+## Limitations
+
+There are some aspects of the server that could be limitations. 
+- Currently there is no upload size limit because it wasn't required in the specifications. A limit would also cap memory use, since bodies are read fully into memory.
+- There is also a single 10-second deadline that can cut off very slow big uploads. 10 seconds is quite a long time in this scenario and its deliberate to cut it off so that a malicious user can't hold a token for a very long time with a slow upload.
+Especially in conjunction with the no upload file size limit, an attacker could launch 10 super big and slow uploads and essentially "hold the server hostage" if this deadline didn't exist.
+- The publish method also loops over every subscriber while holding the lock. For this lab it won't be an issue but if a topic would scale a lot and reach say 1 000 000 subscribers this loop would start to take time and would have to be revisited.
+- There is also an issue where you can have subscribers who never unsubscribe, like a client that crashes or just disappers. They stay forever and could end up taking unecessary memory from the server.
+- While there are currently only 10 slots available the number of long polls has no limit. It releases back the slot while it waits. If an attacker makes enough long polls that wait and keeps the connection open the OS could run out of file descriptors causing Accept() to no longer accept new connections.

@@ -5,9 +5,11 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"time"
 )
 
 const maxClients = 10
+const ioTimeout = 10 * time.Second // Deadline for reading the request and for each response write.
 var broker = NewBroker()
 
 func main() {
@@ -31,8 +33,13 @@ func main() {
 	}
 	fmt.Println(portNumber)
 
-	// create a tcp Listener
+	// Create the www folder if it doesn't exists, so a missing file gives a 404 error instead of 400.
+	if err := os.MkdirAll(rootDir, 0755); err != nil {
+		fmt.Println("Failed to create www directory:", err)
+		os.Exit(1)
+	}
 
+	// create a tcp Listener
 	listener, err := net.Listen("tcp", ":"+port)
 	if err != nil {
 		fmt.Println("The server is not able to start a server.")
@@ -51,7 +58,8 @@ func main() {
 		conn, err := listener.Accept()
 		if err != nil {
 			fmt.Println("Failed to accept connection:", err)
-			return
+			time.Sleep(100 * time.Millisecond) // Wait a bit before retrying
+			continue
 		}
 
 		// Put one token in the channel. If all 10 spots are full,
@@ -61,13 +69,16 @@ func main() {
 		// here fill in the first 10 clients.
 		// when one finishes, its slot is freed and the next client fills it.
 		go func(c net.Conn) {
-			defer func() {
-				<-slots
-			}()
+			released := false
+			release := func() {
+				if !released {
+					released = true
+					<-slots // Remove a token from the channel to free up a slot.
+				}
+			}
+			defer release() // Ensure the slot is released when the goroutine exits.
+			handleConnection(c, release)
 
-			handleConnection(c)
 		}(conn)
-
 	}
-
 }
