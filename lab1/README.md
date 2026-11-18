@@ -57,7 +57,7 @@ Test using curl:
 ```bash
 curl -i -X DELETE http://localhost:8080/test.txt
 
-## Pub/Sub API
+### Pub/Sub API
 
 The broker supports multiple topics and subscribers.
 
