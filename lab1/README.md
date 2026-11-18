@@ -48,6 +48,14 @@ curl -i -X POST http://localhost:8080/test.txt -d "Hello from POST"
 ```
 
 Other HTTP methods return `501 Not Implemented`.
+### DELETE
+
+DELETE requests are not supported by the server. Any DELETE request returns `501 Not Implemented`.
+
+Test using curl:
+
+```bash
+curl -i -X DELETE http://localhost:8080/test.txt
 
 ## Pub/Sub API
 
