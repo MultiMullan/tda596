@@ -1,0 +1,8 @@
+pkg/
+api.key
+.api.key.trimmed
+*-handin.tar.gz
+*.so
+mr-out-*
+mr-*-*
+src/main/mr-tmp/
