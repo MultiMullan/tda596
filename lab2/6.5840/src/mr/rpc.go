@@ -6,8 +6,10 @@ package mr
 // remember to capitalize all names.
 //
 
-import "os"
-import "strconv"
+import (
+	"os"
+	"strconv"
+)
 
 //
 // example to show how to declare the arguments
@@ -24,6 +26,31 @@ type ExampleReply struct {
 
 // Add your RPC definitions here.
 
+type TaskType int
+
+const (
+	MapTask TaskType = iota // iota assigns successive integer values starting from 0
+	ReduceTask
+	WaitTask
+	ExitTask
+)
+
+type GetTaskArgs struct{}
+
+type GetTaskReply struct {
+	Type     TaskType
+	TaskNum  int    // X for MapTask, Y for ReduceTask
+	FileName string // For MapTask, this is the input file name
+	NReduce  int    // Number of reduce tasks.
+	NMap     int    // Number of map tasks, needed for ReduceTask to know how many intermediate files to read.
+}
+
+type ReportDoneArgs struct {
+	Type    TaskType
+	TaskNum int
+}
+
+type ReportDoneReply struct{}
 
 // Cook up a unique-ish UNIX-domain socket name
 // in /var/tmp, for the coordinator.
