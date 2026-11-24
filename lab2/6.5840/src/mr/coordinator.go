@@ -41,50 +41,50 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 
 	switch c.phase {
 	case MapTask:
-		for i, task := range c.mapTasks { // range hands over a copy of the slice element which we only read
-			if task.State == Idle {
-				c.mapTasks[i].State = InProgress // actually writing on the slice element, not the copy
-				c.mapTasks[i].StartTime = time.Now()
-				reply.Type = MapTask
-				reply.TaskNum = i
-				reply.FileName = task.FileName
-				reply.NReduce = c.nReduce
-				return nil
-			} else if task.State == InProgress && time.Since(task.StartTime) > 10*time.Second {
-				c.mapTasks[i].StartTime = time.Now() // Reset the start time to avoid immediate reassignment
-				reply.Type = MapTask
-				reply.TaskNum = i
-				reply.FileName = task.FileName
-				reply.NReduce = c.nReduce
-				return nil
-			}
+		i := pickTask(c.mapTasks)
+		if i != -1 {
+			reply.Type = MapTask
+			reply.TaskNum = i
+			reply.FileName = c.mapTasks[i].FileName
+			reply.NReduce = c.nReduce
+			return nil
+		} else {
+			reply.Type = WaitTask
 		}
-		reply.Type = WaitTask
 
 	case ReduceTask:
-		for i, task := range c.reduceTasks {
-			if task.State == Idle {
-				c.reduceTasks[i].State = InProgress
-				c.reduceTasks[i].StartTime = time.Now()
-				reply.Type = ReduceTask
-				reply.TaskNum = i
-				reply.NMap = len(c.mapTasks)
-				return nil
-			} else if task.State == InProgress && time.Since(task.StartTime) > 10*time.Second {
-				c.reduceTasks[i].StartTime = time.Now() // Reset the start time to avoid immediate reassignment
-				reply.Type = ReduceTask
-				reply.TaskNum = i
-				reply.NMap = len(c.mapTasks)
-				return nil
-			}
+		i := pickTask(c.reduceTasks)
+		if i != -1 {
+			reply.Type = ReduceTask
+			reply.TaskNum = i
+			reply.NMap = len(c.mapTasks)
+			return nil
+		} else {
+			reply.Type = WaitTask
 		}
-		reply.Type = WaitTask
 
 	default:
 		reply.Type = FinishedTask
 	}
-
 	return nil
+}
+
+// pickTask finds a task that can be handed out (idle, or in progress for > 10 s),
+// marks it InProgress with a fresh StartTime, and returns its index.
+// Returns -1 if there is nothing to hand out right now.
+// The caller must hold c.mu.
+func pickTask(tasks []Task) int {
+	for i := range tasks {
+		if tasks[i].State == Idle {
+			tasks[i].State = InProgress
+			tasks[i].StartTime = time.Now()
+			return i
+		} else if tasks[i].State == InProgress && time.Since(tasks[i].StartTime) > 10*time.Second {
+			tasks[i].StartTime = time.Now() // Reset the start time to avoid immediate reassignment
+			return i
+		}
+	}
+	return -1
 }
 
 // an example RPC handler.
