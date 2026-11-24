@@ -30,7 +30,7 @@ type Coordinator struct {
 	mapTasks    []Task
 	reduceTasks []Task
 	nReduce     int
-	phase       TaskType // Current phase of the job: MapTask or ReduceTask
+	phase       TaskType // Current phase of the job: MapTask, ReduceTask, or FinishedTask
 }
 
 // Your code here -- RPC handlers for the worker to call.
@@ -50,6 +50,13 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 				reply.FileName = task.FileName
 				reply.NReduce = c.nReduce
 				return nil
+			} else if task.State == InProgress && time.Since(task.StartTime) > 10*time.Second {
+				c.mapTasks[i].StartTime = time.Now() // Reset the start time to avoid immediate reassignment
+				reply.Type = MapTask
+				reply.TaskNum = i
+				reply.FileName = task.FileName
+				reply.NReduce = c.nReduce
+				return nil
 			}
 		}
 		reply.Type = WaitTask
@@ -63,12 +70,18 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 				reply.TaskNum = i
 				reply.NMap = len(c.mapTasks)
 				return nil
+			} else if task.State == InProgress && time.Since(task.StartTime) > 10*time.Second {
+				c.reduceTasks[i].StartTime = time.Now() // Reset the start time to avoid immediate reassignment
+				reply.Type = ReduceTask
+				reply.TaskNum = i
+				reply.NMap = len(c.mapTasks)
+				return nil
 			}
 		}
 		reply.Type = WaitTask
 
 	default:
-		reply.Type = ExitTask
+		reply.Type = FinishedTask
 	}
 
 	return nil
@@ -102,8 +115,57 @@ func (c *Coordinator) Done() bool {
 	ret := false
 
 	// Your code here.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.phase == FinishedTask {
+		ret = true
+	}
 
 	return ret
+}
+
+func (c *Coordinator) ReportDone(args *ReportDoneArgs, reply *ReportDoneReply) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch args.Type {
+	case MapTask:
+
+		if args.TaskNum < 0 || args.TaskNum >= len(c.mapTasks) {
+			return nil // Invalid task number, ignore
+		}
+
+		if c.mapTasks[args.TaskNum].State == Done {
+			return nil // Task already reported as done, ignore duplicate report
+		}
+
+		c.mapTasks[args.TaskNum].State = Done
+
+		if allDone(c.mapTasks) {
+			c.phase = ReduceTask
+		}
+
+	case ReduceTask:
+		if args.TaskNum >= 0 && args.TaskNum < len(c.reduceTasks) {
+			c.reduceTasks[args.TaskNum].State = Done
+			if allDone(c.reduceTasks) {
+				c.phase = FinishedTask
+			}
+		}
+	}
+
+	return nil
+}
+
+// Small helper function to check if all tasks are done
+func allDone(tasks []Task) bool {
+	for _, task := range tasks {
+		if task.State != Done {
+			return false
+		}
+	}
+	return true
 }
 
 // create a Coordinator.

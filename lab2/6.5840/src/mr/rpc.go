@@ -32,7 +32,7 @@ const (
 	MapTask TaskType = iota // iota assigns successive integer values starting from 0
 	ReduceTask
 	WaitTask
-	ExitTask
+	FinishedTask
 )
 
 type GetTaskArgs struct{}
