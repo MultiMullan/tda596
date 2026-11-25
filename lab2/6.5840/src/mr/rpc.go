@@ -1,15 +1,24 @@
 package mr
 
+import (
+	"strconv"
+	"os"
+)
+
 //
 // RPC definitions.
+type TaskType int
+
+// iota generate a sequence of incrementing integer constants.
+const (
+	MAP TaskType = iota
+	REDUCE 
+	WAIT
+	EXIT
+)
 //
 // remember to capitalize all names.
 //
-
-import (
-	"os"
-	"strconv"
-)
 
 //
 // example to show how to declare the arguments
@@ -26,38 +35,47 @@ type ExampleReply struct {
 
 // Add your RPC definitions here.
 
-type TaskType int
+// struct do the request the task 
 
-const (
-	MapTask TaskType = iota // iota assigns successive integer values starting from 0
-	ReduceTask
-	WaitTask
-	FinishedTask
-)
+// Worker requests a task from the Coordinator.
+type TaskRequest struct {
+	WorkerID  int
 
-type GetTaskArgs struct{}
+} 
 
-type GetTaskReply struct {
-	Type     TaskType
-	TaskNum  int    // X for MapTask, Y for ReduceTask
-	FileName string // For MapTask, this is the input file name
-	NReduce  int    // Number of reduce tasks.
-	NMap     int    // Number of map tasks, needed for ReduceTask to know how many intermediate files to read.
+// Coordinator sends task information to the Worker.
+type TaskResponse struct {
+	TaskType  TaskType
+	TaskID    int
+	FileName  string
+	NReduce   int
+	NMap      int
+
 }
 
-type ReportDoneArgs struct {
-	Type    TaskType
-	TaskNum int
+// Worker reports that a task has finished.
+type TaskDone struct {
+	TaskType TaskType
+	TaskID   int
+
 }
 
-type ReportDoneReply struct{}
+// Coordinator responds to the completion report.
+type TaskDoneReply struct {
+	Accepted bool
+}
 
-// Cook up a unique-ish UNIX-domain socket name
-// in /var/tmp, for the coordinator.
-// Can't use the current directory since
-// Athena AFS doesn't support UNIX-domain sockets.
 func coordinatorSock() string {
 	s := "/var/tmp/5840-mr-"
 	s += strconv.Itoa(os.Getuid())
 	return s
 }
+
+// progress := TaskProgress{
+//     TaskType: MAP,
+//     TaskID:   2,
+//     Progress: 0.5,
+// }
+
+// reply := TaskProgressReply{}
+// call("Coordinator.ReportProgress", &progress, &reply)
