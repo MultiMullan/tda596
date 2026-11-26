@@ -34,7 +34,9 @@ const (
 	FinishedTask
 )
 
-type GetTaskArgs struct{}
+type GetTaskArgs struct {
+	Addr string // who is asking (the worker's file-server address doubles as its ID)
+}
 
 type GetTaskReply struct {
 	Type     TaskType
@@ -49,6 +51,7 @@ type ReportDoneArgs struct {
 	Type    TaskType
 	TaskNum int
 	Addr    string // map tasks: where this worker serves its mr-X-Y files
+	Output  []byte // reduce tasks: the contents of mr-out-Y. Important that its reported when Done, so that the coordinator can know that the reduce task is complete and can be marked as Done.
 }
 
 type ReportDoneReply struct{}
@@ -61,3 +64,20 @@ func coordinatorAddr() string {
 	}
 	return "127.0.0.1:1234"
 }
+
+type ReportFailureArgs struct {
+	ReduceTask int    // the reduce task that couldn't finish
+	MapTask    int    // whose output couldn't be fetched
+	Addr       string // the address that failed
+}
+
+type ReportFailureReply struct{}
+
+type HeartbeatArgs struct {
+	Addr     string   // the address of the worker sending the heartbeat
+	TaskType TaskType // what it's working on right now (WaitTask if nothing)
+	TaskNum  int
+	Progress float64 // 0.0 to 1.0 - the progress of the task the worker is currently working on
+}
+
+type HeartbeatReply struct{}

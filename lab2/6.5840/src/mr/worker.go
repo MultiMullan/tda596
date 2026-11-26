@@ -1,6 +1,7 @@
 package mr
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -35,11 +36,12 @@ func Worker(mapf func(string, string) []KeyValue,
 	// Your worker implementation here.
 	dir := enterWorkDir()
 	myAddr := startFileServer()
+	startHeartbeat(myAddr)
 	log.Printf("Worker started in directory %s, serving files at %s", dir, myAddr)
 
 	for {
 		reply := GetTaskReply{}
-		ok := call("Coordinator.GetTask", &GetTaskArgs{}, &reply)
+		ok := call("Coordinator.GetTask", &GetTaskArgs{Addr: myAddr}, &reply)
 		if !ok {
 			log.Println("Failed to get task from coordinator")
 			return
@@ -48,11 +50,16 @@ func Worker(mapf func(string, string) []KeyValue,
 		switch reply.Type {
 		case MapTask:
 			doMap(mapf, &reply)
-			reportDone(MapTask, reply.TaskNum, myAddr)
+			reportDone(ReportDoneArgs{Type: MapTask, TaskNum: reply.TaskNum, Addr: myAddr})
 
 		case ReduceTask:
-			doReduce(reducef, &reply)
-			reportDone(ReduceTask, reply.TaskNum, myAddr)
+			output, failedMap := doReduce(reducef, &reply)
+			if failedMap != -1 {
+				log.Printf("Failed to fetch intermediate file from map task %d for reduce task %d", failedMap, reply.TaskNum)
+				call("Coordinator.ReportFailure", &ReportFailureArgs{ReduceTask: reply.TaskNum, MapTask: failedMap, Addr: reply.MapAddrs[failedMap]}, &ReportFailureReply{})
+				continue // This worker is fine, it just couldn't finish the task, ask for new work.
+			}
+			reportDone(ReportDoneArgs{Type: ReduceTask, TaskNum: reply.TaskNum, Output: output})
 
 		case WaitTask:
 			// Sleep for a while before requesting a new task
@@ -109,17 +116,17 @@ func doMap(mapf func(string, string) []KeyValue, reply *GetTaskReply) {
 	}
 }
 
-func doReduce(reducef func(string, []string) string, reply *GetTaskReply) {
-	log.Printf("reduce %d: map outputs at %v", reply.TaskNum, reply.MapAddrs) // TEMP
+func doReduce(reducef func(string, []string) string, reply *GetTaskReply) ([]byte, int) {
 	var kva []KeyValue
 	for x := 0; x < reply.NMap; x++ {
 		name := fmt.Sprintf("mr-%d-%d", x, reply.TaskNum)
-		f, err := os.Open(name)
+		data, err := fetch(reply.MapAddrs[x], name)
 		if err != nil {
-			log.Fatalf("cannot open %v: %v", name, err)
+			log.Printf("cannot fetch %v from %v: %v", name, reply.MapAddrs[x], err)
+			return nil, x
 		}
 
-		dec := json.NewDecoder(f)
+		dec := json.NewDecoder(bytes.NewReader(data))
 		for {
 			var kv KeyValue
 			if err := dec.Decode(&kv); err != nil {
@@ -127,19 +134,14 @@ func doReduce(reducef func(string, []string) string, reply *GetTaskReply) {
 			}
 			kva = append(kva, kv)
 		}
-		f.Close()
+
 	}
 
 	// We need to sort the intermediate key/value pairs by key before calling the reduce function.
 	sort.Slice(kva, func(i, j int) bool { return kva[i].Key < kva[j].Key })
 
-	// Create a temporary file to write the output
-	out, err := os.CreateTemp(".", "tmp-reduce-*")
-	if err != nil {
-		log.Fatalf("cannot create temp file: %v", err)
-	}
-
-	// Call the reduce function for each key and write the output to the temporary file
+	var out bytes.Buffer
+	// Call the reduce function for each key and write the output to the buffer
 	i := 0
 	for i < len(kva) {
 		j := i + 1
@@ -153,23 +155,15 @@ func doReduce(reducef func(string, []string) string, reply *GetTaskReply) {
 		output := reducef(kva[i].Key, values)
 
 		// this is the correct format for each line of Reduce output.
-		fmt.Fprintf(out, "%v %v\n", kva[i].Key, output)
+		fmt.Fprintf(&out, "%v %v\n", kva[i].Key, output)
 
 		i = j
 	}
 
-	closeErr := out.Close()
-	if closeErr != nil {
-		log.Fatalf("cannot close temp file: %v", closeErr)
-	}
-	renameErr := os.Rename(out.Name(), fmt.Sprintf("mr-out-%d", reply.TaskNum))
-	if renameErr != nil {
-		log.Fatalf("cannot rename temp file: %v", renameErr)
-	}
+	return out.Bytes(), -1
 }
 
-func reportDone(t TaskType, n int, myAddr string) {
-	args := ReportDoneArgs{Type: t, TaskNum: n, Addr: myAddr}
+func reportDone(args ReportDoneArgs) {
 	reply := ReportDoneReply{}
 	call("Coordinator.ReportDone", &args, &reply)
 
@@ -199,11 +193,7 @@ func enterWorkDir() string {
 
 	dir := os.Getenv("MR_WORKDIR")
 	if dir == "" {
-		d, err := os.MkdirTemp(".", "worker-*")
-		if err != nil {
-			log.Fatalf("cannot create temp dir: %v", err)
-		}
-		dir = d
+		return "."
 	}
 	mkErr := os.MkdirAll(dir, 0755)
 	if mkErr != nil {
@@ -250,4 +240,15 @@ func fetch(addr, path string) ([]byte, error) {
 
 	// read the whole response body into a []byte and return it
 	return io.ReadAll(resp.Body)
+}
+
+// startHeartbeat tells the coordinator "I'm alive" twice a second, in the background
+func startHeartbeat(myAddr string) {
+	go func() {
+		for {
+			args := HeartbeatArgs{Addr: myAddr}
+			call("Coordinator.Heartbeat", &args, &HeartbeatReply{})
+			time.Sleep(500 * time.Millisecond)
+		}
+	}()
 }
