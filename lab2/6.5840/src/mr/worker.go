@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
+	"net"
+	"net/http"
 	"net/rpc"
 	"os"
 	"sort"
@@ -30,6 +33,11 @@ func Worker(mapf func(string, string) []KeyValue,
 	reducef func(string, []string) string) {
 
 	// Your worker implementation here.
+	dir := enterWorkDir()
+	myAddr := startFileServer()
+	log.Printf("Worker started in directory %s, serving files at %s", dir, myAddr)
+	_ = myAddr // Currently not used, but can be used for debugging or future extensions.
+
 	for {
 		reply := GetTaskReply{}
 		ok := call("Coordinator.GetTask", &GetTaskArgs{}, &reply)
@@ -60,7 +68,7 @@ func Worker(mapf func(string, string) []KeyValue,
 
 func doMap(mapf func(string, string) []KeyValue, reply *GetTaskReply) {
 	// Read the input file
-	content, err := os.ReadFile(reply.FileName)
+	content, err := fetch(coordinatorAddr(), fmt.Sprintf("input/%d", reply.TaskNum))
 	if err != nil {
 		log.Fatalf("cannot read %v: %v", reply.FileName, err)
 	}
@@ -68,8 +76,10 @@ func doMap(mapf func(string, string) []KeyValue, reply *GetTaskReply) {
 	// Call the map function
 	kva := mapf(reply.FileName, string(content))
 
+	// Create temporary files for each reduce task and write the intermediate key/value pairs
 	files := make([]*os.File, reply.NReduce)
 	encs := make([]*json.Encoder, reply.NReduce)
+
 	for y := 0; y < reply.NReduce; y++ {
 		f, err := os.CreateTemp(".", "tmp-map-*")
 		if err != nil {
@@ -79,6 +89,7 @@ func doMap(mapf func(string, string) []KeyValue, reply *GetTaskReply) {
 		encs[y] = json.NewEncoder(f)
 	}
 
+	// Partition the key/value pairs into the appropriate reduce task files
 	for _, kv := range kva {
 		reduceTaskNum := ihash(kv.Key) % reply.NReduce
 		err := encs[reduceTaskNum].Encode(&kv)
@@ -181,4 +192,62 @@ func call(rpcname string, args interface{}, reply interface{}) bool {
 
 	fmt.Println(err)
 	return false
+}
+
+// enterWorkDir moves this worker into its own folder, so it can't accidentally read another worker's files.
+func enterWorkDir() string {
+
+	dir := os.Getenv("MR_WORKDIR")
+	if dir == "" {
+		d, err := os.MkdirTemp(".", "worker-*")
+		if err != nil {
+			log.Fatalf("cannot create temp dir: %v", err)
+		}
+		dir = d
+	}
+	mkErr := os.MkdirAll(dir, 0755)
+	if mkErr != nil {
+		log.Fatalf("cannot create work dir: %v", mkErr)
+	}
+
+	err := os.Chdir(dir)
+	if err != nil {
+		log.Fatalf("cannot change to work dir: %v", err)
+	}
+	return dir
+}
+
+// startFileServer serves this worker's folder over HTTP on a free port
+// and returns the address other machines should use, e.g. "127.0.0.1:41234".
+func startFileServer() string {
+	l, err := net.Listen("tcp", ":0") // port 0 means OS chooses a free port
+	if err != nil {
+		log.Fatalf("cannot start file server: %v", err)
+	}
+
+	port := l.Addr().(*net.TCPAddr).Port             // type assertion. "this is a TCP address, treat it as such"
+	go http.Serve(l, http.FileServer(http.Dir("."))) // serves in a background goroutine
+
+	host := os.Getenv("MR_WORKER_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return fmt.Sprintf("%s:%d", host, port)
+}
+
+// fetch downloads http://addr/path and returns the content.
+func fetch(addr, path string) ([]byte, error) {
+	resp, err := http.Get("http://" + addr + "/" + path)
+	if err != nil {
+		return nil, err
+	}
+
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch failed: %d", resp.StatusCode)
+	}
+
+	// read the whole response body into a []byte and return it
+	return io.ReadAll(resp.Body)
 }

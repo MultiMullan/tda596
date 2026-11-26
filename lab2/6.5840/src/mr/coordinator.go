@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"net/rpc"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -98,6 +100,7 @@ func (c *Coordinator) Example(args *ExampleArgs, reply *ExampleReply) error {
 func (c *Coordinator) server() {
 	rpc.Register(c)
 	rpc.HandleHTTP()
+	http.HandleFunc("/input/", c.serveInput)
 	l, e := net.Listen("tcp", ":1234")
 	if e != nil {
 		log.Fatal("listen error:", e)
@@ -180,4 +183,19 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 
 	c.server()
 	return &c
+}
+
+// serveInput answers GET /input/X with the input file of map task X
+func (c *Coordinator) serveInput(w http.ResponseWriter, r *http.Request) {
+	x, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/input/"))
+	if err != nil || x < 0 || x >= len(c.mapTasks) {
+		http.Error(w, "Invalid task number", http.StatusBadRequest)
+		return
+	}
+
+	c.mu.Lock()
+	name := c.mapTasks[x].FileName
+	c.mu.Unlock()
+
+	http.ServeFile(w, r, name)
 }
