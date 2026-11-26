@@ -23,6 +23,7 @@ type Task struct {
 	State     TaskState
 	FileName  string    // For MapTask, this is the input file name.
 	StartTime time.Time // The time when the task was assigned to a worker.
+	Addr      string    // map tasks: which worker holds the output (sen when Done)
 }
 
 type Coordinator struct {
@@ -59,6 +60,10 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 			reply.Type = ReduceTask
 			reply.TaskNum = i
 			reply.NMap = len(c.mapTasks)
+			reply.MapAddrs = make([]string, len(c.mapTasks))
+			for x := 0; x < len(c.mapTasks); x++ {
+				reply.MapAddrs[x] = c.mapTasks[x].Addr
+			}
 			return nil
 		} else {
 			reply.Type = WaitTask
@@ -140,6 +145,7 @@ func (c *Coordinator) ReportDone(args *ReportDoneArgs, reply *ReportDoneReply) e
 		}
 
 		c.mapTasks[args.TaskNum].State = Done
+		c.mapTasks[args.TaskNum].Addr = args.Addr // Store the address of the worker that completed the map task
 
 		if allDone(c.mapTasks) {
 			c.phase = ReduceTask

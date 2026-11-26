@@ -36,7 +36,6 @@ func Worker(mapf func(string, string) []KeyValue,
 	dir := enterWorkDir()
 	myAddr := startFileServer()
 	log.Printf("Worker started in directory %s, serving files at %s", dir, myAddr)
-	_ = myAddr // Currently not used, but can be used for debugging or future extensions.
 
 	for {
 		reply := GetTaskReply{}
@@ -49,11 +48,11 @@ func Worker(mapf func(string, string) []KeyValue,
 		switch reply.Type {
 		case MapTask:
 			doMap(mapf, &reply)
-			reportDone(MapTask, reply.TaskNum)
+			reportDone(MapTask, reply.TaskNum, myAddr)
 
 		case ReduceTask:
 			doReduce(reducef, &reply)
-			reportDone(ReduceTask, reply.TaskNum)
+			reportDone(ReduceTask, reply.TaskNum, myAddr)
 
 		case WaitTask:
 			// Sleep for a while before requesting a new task
@@ -111,6 +110,7 @@ func doMap(mapf func(string, string) []KeyValue, reply *GetTaskReply) {
 }
 
 func doReduce(reducef func(string, []string) string, reply *GetTaskReply) {
+	log.Printf("reduce %d: map outputs at %v", reply.TaskNum, reply.MapAddrs) // TEMP
 	var kva []KeyValue
 	for x := 0; x < reply.NMap; x++ {
 		name := fmt.Sprintf("mr-%d-%d", x, reply.TaskNum)
@@ -168,8 +168,8 @@ func doReduce(reducef func(string, []string) string, reply *GetTaskReply) {
 	}
 }
 
-func reportDone(t TaskType, n int) {
-	args := ReportDoneArgs{Type: t, TaskNum: n}
+func reportDone(t TaskType, n int, myAddr string) {
+	args := ReportDoneArgs{Type: t, TaskNum: n, Addr: myAddr}
 	reply := ReportDoneReply{}
 	call("Coordinator.ReportDone", &args, &reply)
 

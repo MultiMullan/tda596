@@ -38,15 +38,17 @@ type GetTaskArgs struct{}
 
 type GetTaskReply struct {
 	Type     TaskType
-	TaskNum  int    // X for MapTask, Y for ReduceTask
-	FileName string // For MapTask, this is the input file name
-	NReduce  int    // Number of reduce tasks.
-	NMap     int    // Number of map tasks, needed for ReduceTask to know how many intermediate files to read.
+	TaskNum  int      // X for MapTask, Y for ReduceTask
+	FileName string   // For MapTask, this is the input file name
+	NReduce  int      // Number of reduce tasks.
+	NMap     int      // Number of map tasks, needed for ReduceTask to know how many intermediate files to read.
+	MapAddrs []string // reduce tasks: MappAddrs[x] = address to fetch mr-x-Y from, where Y is the reduce task number.
 }
 
 type ReportDoneArgs struct {
 	Type    TaskType
 	TaskNum int
+	Addr    string // map tasks: where this worker serves its mr-X-Y files
 }
 
 type ReportDoneReply struct{}
