@@ -80,4 +80,6 @@ type HeartbeatArgs struct {
 	Progress float64 // 0.0 to 1.0 - the progress of the task the worker is currently working on
 }
 
-type HeartbeatReply struct{}
+type HeartbeatReply struct {
+	JobDone bool // true if the coordinator has finished all tasks and the worker should exit
+}
