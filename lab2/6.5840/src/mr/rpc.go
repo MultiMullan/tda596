@@ -71,11 +71,3 @@ func coordinatorSock() string {
 	return s
 }
 
-// progress := TaskProgress{
-//     TaskType: MAP,
-//     TaskID:   2,
-//     Progress: 0.5,
-// }
-
-// reply := TaskProgressReply{}
-// call("Coordinator.ReportProgress", &progress, &reply)

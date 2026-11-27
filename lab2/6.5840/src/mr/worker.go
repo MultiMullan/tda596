@@ -47,12 +47,9 @@ func Worker(mapf func(string, string) []KeyValue,
 		// Ask the coordinator for a Map or Reduce task.
 		ok := call("Coordinator.RequestTask", &args, &reply)
 
-		if ok {
-			fmt.Printf("reply.TaskType %v\n", reply.TaskType)
-		} else {
+		if !ok {
 			fmt.Printf("call failed!\n")
-			break
-		}
+		} 
 
 		// Execute the task based on the type returned by the coordinator.
 		switch reply.TaskType{
