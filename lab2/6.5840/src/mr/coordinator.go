@@ -49,6 +49,8 @@ type Coordinator struct {
 
 const minRunBeforeBackup = 1 * time.Second
 
+const maxBackups = 2 // at most this many speculative copies running at the same time (LATE's cap)
+
 const stateFile = "mr-coordinator-state.json"
 
 // savedState is everything the coordinator writes to disk, so that it can be restarted and pick up where it left off.
@@ -455,6 +457,17 @@ func (c *Coordinator) restore(files []string, nReduce int) bool {
 	c.mapTasks = st.MapTasks
 	c.reduceTasks = st.ReduceTasks
 
+	// A reduce only counts as Done if its output file really exists
+	// (protects against a state file and an output folder that don't match).
+	for i := range c.reduceTasks {
+		if c.reduceTasks[i].State == Done {
+			if _, err := os.Stat(fmt.Sprintf("mr-out-%d", i)); err != nil {
+				log.Printf("reduce %d was saved as done, but mr-out-%d is missing: will re-run it", i, i)
+				c.reduceTasks[i].State = Idle
+			}
+		}
+	}
+
 	// Every InProgress task (map and reduce) needs new start time. (keep Runner)
 	for i := range c.mapTasks {
 		if c.mapTasks[i].State == InProgress {
@@ -507,6 +520,17 @@ func equalStringSlices(a, b []string) bool {
 func (c *Coordinator) pickBackup(tasks []Task, t TaskType, addr string) int {
 
 	if !c.speculate || c.doneCount[t] == 0 {
+		return -1
+	}
+
+	// Global cap (LATE): never more than maxBackups speculative copies at the same time.
+	running := 0
+	for i := range tasks {
+		if tasks[i].State == InProgress && tasks[i].Backup != "" {
+			running++
+		}
+	}
+	if running >= maxBackups {
 		return -1
 	}
 
