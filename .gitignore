@@ -1,0 +1,7 @@
+6.5840.git-backup/
+**/src/main/mr-*
+**/src/main/mrcoordinator
+**/src/main/mrsequential
+**/src/main/mrworker
+*.so
+*.log
