@@ -1,0 +1,165 @@
+package main
+
+import (
+	"bufio"
+	"crypto/sha1"
+	"errors"
+	"flag"
+	"fmt"
+	"math/big"
+	"os"
+	"strings"
+)
+
+const m = 160 // bits in an ID (SHA-1)
+
+var hashMod = new(big.Int).Lsh(big.NewInt(1), m) // 2^m
+
+type config struct {
+	ip, joinIP     string
+	port, joinPort int
+	ts, tff, tcp   int // milliseconds
+	r              int
+	idStr          string
+}
+
+func parseFlags() config {
+	var c config
+	flag.StringVar(&c.ip, "a", "", "IP to bind to and advertise")
+	flag.IntVar(&c.port, "p", 0, "port to listen on")
+	flag.StringVar(&c.joinIP, "ja", "", "IP address of the machine running a Chord node") // Must be specified if --jp is specified
+	flag.IntVar(&c.joinPort, "jp", 0, "port of the machine running a Chord node")         // Must be specified if --ja is specified
+	flag.IntVar(&c.ts, "ts", 0, "time between stabilize calls (ms) [1,60000]")
+	flag.IntVar(&c.tff, "tff", 0, "time between fix fingers calls(ms), [1,60000]")
+	flag.IntVar(&c.tcp, "tcp", 0, "time between check predecessor calls (ms), [1,60000]")
+	flag.IntVar(&c.r, "r", 0, "number of successors maintained by the Chord client, [1,32]")
+	flag.StringVar(&c.idStr, "i", "", "node ID in hex (optional)")
+	flag.Parse()
+	return c
+}
+
+func (c *config) validate() error {
+	if c.ip == "" {
+		return errors.New("IP address must be specified with -a")
+	}
+
+	if c.port <= 0 || c.port > 65535 {
+		return errors.New("port must be specified with -p and be in the range [1,65535]")
+	}
+
+	if (c.joinIP == "") != (c.joinPort == 0) {
+		return errors.New("both --ja and --jp must be specified together")
+	}
+
+	if c.joinPort < 0 || c.joinPort > 65535 {
+		return errors.New("join port must be in the range [1,65535]")
+	}
+
+	if c.ts < 1 || c.ts > 60000 {
+		return errors.New("ts must be in the range [1,60000]")
+	}
+
+	if c.tff < 1 || c.tff > 60000 {
+		return errors.New("tff must be in the range [1,60000]")
+	}
+
+	if c.tcp < 1 || c.tcp > 60000 {
+		return errors.New("tcp must be in the range [1,60000]")
+	}
+
+	if c.r < 1 || c.r > 32 {
+		return errors.New("r must be in the range [1,32]")
+	}
+
+	if c.idStr == "" {
+		c.idStr = fmt.Sprintf("%040x", hashString(fmt.Sprintf("%s:%d", c.ip, c.port)))
+	}
+
+	return nil
+}
+
+// hashString returns the SHA-1 hash of a string as a big.Int
+func hashString(s string) *big.Int {
+	h := sha1.Sum([]byte(s))
+	return new(big.Int).SetBytes(h[:])
+}
+
+func nodeID(c config) (*big.Int, error) {
+	if c.idStr != "" {
+		id, ok := new(big.Int).SetString(c.idStr, 16)
+		if !ok {
+			return nil, errors.New("failed to parse node ID")
+		}
+
+		if id.Cmp(hashMod) >= 0 || id.Sign() < 0 {
+			return nil, errors.New("node ID must be in the range [0, 2^m)")
+		}
+		return id, nil
+
+	}
+	return nil, errors.New("node ID can be specified with -i")
+}
+
+func main() {
+	c := parseFlags()
+	if err := c.validate(); err != nil {
+		flag.Usage()
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+
+	id, err := nodeID(c)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+
+	self := NodeRef{
+		Address: fmt.Sprintf("%s:%d", c.ip, c.port),
+		ID:      id,
+	}
+
+	node := &Node{SelfRef: self}
+	startErr := startServer(node, self.Address)
+
+	if startErr != nil {
+		fmt.Fprintln(os.Stderr, "Error:", startErr)
+		os.Exit(1)
+	}
+	fmt.Printf("Node started at %s with ID %040x\n", self.Address, self.ID)
+	commandLoop(node)
+}
+
+// commandLoop reads one command per line from stdin until stdin coloses
+func commandLoop(node *Node) {
+	scanner := bufio.NewScanner(os.Stdin)
+	fmt.Print("> ")
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) > 0 {
+			switch fields[0] {
+			case "ping":
+
+				if len(fields) != 2 {
+					fmt.Println("Usage: ping <address>")
+					break
+				}
+
+				var reply NodeRef
+				err := call(fields[1], "Node.Ping", &Empty{}, &reply)
+
+				if err != nil {
+					fmt.Println("Error:", err)
+				} else {
+					fmt.Printf("Reply from %s: ID=%040x\n", reply.Address, reply.ID)
+				}
+			default:
+				fmt.Println("Unknown command:", fields[0])
+			}
+		}
+		fmt.Print("> ")
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error reading from stdin:", err)
+	}
+}
