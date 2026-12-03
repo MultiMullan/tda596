@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"strings"
+	"time"
 )
 
 const m = 160 // bits in an ID (SHA-1)
@@ -126,6 +127,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Error:", startErr)
 		os.Exit(1)
 	}
+
+	if c.joinIP == "" {
+		node.create(c.r)
+	} else {
+		err := node.join(fmt.Sprintf("%s:%d", c.joinIP, c.joinPort), c.r)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
+	}
+	go every(time.Duration(c.ts)*time.Millisecond, node.stabilize)
+
 	fmt.Printf("Node started at %s with ID %040x\n", self.Address, self.ID)
 	commandLoop(node)
 }
@@ -137,7 +150,9 @@ func commandLoop(node *Node) {
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) > 0 {
+
 			switch fields[0] {
+
 			case "ping":
 
 				if len(fields) != 2 {
@@ -153,6 +168,55 @@ func commandLoop(node *Node) {
 				} else {
 					fmt.Printf("Reply from %s: ID=%040x\n", reply.Address, reply.ID)
 				}
+
+			case "lookupid":
+
+				if len(fields) != 2 {
+					fmt.Println("Usage: lookup <hex ID>")
+					break
+				}
+
+				key, ok := new(big.Int).SetString(fields[1], 16)
+				if !ok {
+					fmt.Println("Error: invalid hex ID")
+					break
+				}
+
+				foundNode, err := node.find(key, node.SelfRef)
+				if err != nil {
+					fmt.Println("Error:", err)
+				} else {
+					fmt.Printf("Owner of %040x is %s with ID %040x\n", key, foundNode.Address, foundNode.ID)
+				}
+
+			case "lookup":
+
+				if len(fields) != 2 {
+					fmt.Println("Usage: lookup <address>")
+					break
+				}
+
+				key := hashString(fields[1])
+				foundNode, err := node.find(key, node.SelfRef)
+				if err != nil {
+					fmt.Println("Error:", err)
+				} else {
+					fmt.Printf("Owner of %s (hash %040x) is %s with ID %040x\n", fields[1], key, foundNode.Address, foundNode.ID)
+				}
+
+			case "state":
+				node.mu.Lock()
+				fmt.Printf("Self: %s, ID: %040x\n", node.SelfRef.Address, node.SelfRef.ID)
+				if node.Predecessor != nil {
+					fmt.Printf("Predecessor: %s, ID: %040x\n", node.Predecessor.Address, node.Predecessor.ID)
+				} else {
+					fmt.Println("Predecessor: nil")
+				}
+				for i, succ := range node.Successors {
+					fmt.Printf("Successor[%d]: %s, ID: %040x\n", i, succ.Address, succ.ID)
+				}
+				node.mu.Unlock()
+
 			default:
 				fmt.Println("Unknown command:", fields[0])
 			}
