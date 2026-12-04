@@ -23,10 +23,15 @@ func (n *Node) create(r int) {
 	defer n.mu.Unlock()
 
 	n.Successors = make([]NodeRef, r)
+	n.FingerTable = make([]NodeRef, m+1) // 1-indexed, so we need m+1 entries
 	n.Predecessor = nil
 
 	for i := 0; i < r; i++ {
 		n.Successors[i] = n.SelfRef
+	}
+
+	for i := 0; i <= m; i++ {
+		n.FingerTable[i] = n.SelfRef
 	}
 }
 
@@ -41,12 +46,49 @@ func (n *Node) join(joinAddr string, r int) error {
 	n.mu.Lock()
 	n.Predecessor = nil
 	n.Successors = make([]NodeRef, r)
+	n.FingerTable = make([]NodeRef, m+1) // 1-indexed, so we need m+1 entries
+
 	for i := 0; i < r; i++ {
 		n.Successors[i] = succ
 	}
+
+	for i := 0; i <= m; i++ {
+		n.FingerTable[i] = succ
+	}
+
 	n.mu.Unlock()
 
 	return nil
+}
+
+var two = big.NewInt(2)
+
+func jump(id *big.Int, fingerEntry int) *big.Int {
+	fingerEntryMinus1 := big.NewInt(int64(fingerEntry) - 1)
+	jump := new(big.Int).Exp(two, fingerEntryMinus1, nil)
+	sum := new(big.Int).Add(id, jump)
+
+	return new(big.Int).Mod(sum, hashMod)
+}
+
+// fixFingers: Refresh ONE line per call, round-robin
+func (n *Node) fixFingers() {
+
+	n.mu.Lock()
+	n.next = (n.next % m) + 1 // round-robin, 1-indexed
+	i := n.next
+	self := n.SelfRef
+	n.mu.Unlock()
+
+	owner, err := n.find(jump(self.ID, i), self)
+	if err != nil {
+		os.Stderr.WriteString("fixFingers: " + err.Error() + "\n")
+		return
+	}
+
+	n.mu.Lock()
+	n.FingerTable[i] = owner
+	n.mu.Unlock()
 }
 
 // find: the client side of the lookup . Keep asking until someone says found.

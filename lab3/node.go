@@ -15,6 +15,9 @@ type Node struct {
 	SelfRef     NodeRef
 	Successors  []NodeRef // Successors[0] is the immediate successor, Successors[1] is the successor of Successors[0], etc.
 	Predecessor *NodeRef  // nil if no predecessor is known
+	FingerTable []NodeRef // 1-indexed like suggested. [1...m] [0] is never used
+	next        int       // which finger fixFingers refreshes next. Lowercase because its never sent over RPC.
+	r           int       // number of successors to maintain
 }
 
 type FindArgs struct{ ID *big.Int }
@@ -40,6 +43,19 @@ func (n *Node) Ping(args *Empty, reply *NodeRef) error {
 	return nil
 }
 
+// closestPrecedingNode: the finger that gets closest to id WITHOUT passing it.
+// Caller must already hold n.mu (FindSuccessor does), so do NOT lock in here.
+func (n *Node) closestPrecedingNode(id *big.Int) NodeRef {
+
+	for i := len(n.FingerTable) - 1; i >= 1; i-- {
+		finger := n.FingerTable[i]
+		if between(finger.ID, n.SelfRef.ID, id, false) {
+			return finger
+		}
+	}
+	return n.Successors[0] // if no finger is closer, return immediate successor
+}
+
 // findSuccessor: one step of the iterative loop, using only local variables.
 func (n *Node) FindSuccessor(args *FindArgs, reply *FindReply) error {
 	n.mu.Lock()
@@ -53,8 +69,7 @@ func (n *Node) FindSuccessor(args *FindArgs, reply *FindReply) error {
 
 	} else {
 		reply.Found = false
-		//reply.Node = n.closestPrecedingNode(args.ID) commenting out for now, as we don't have this function implemented yet
-		reply.Node = succ // temporary: just return the successor for now
+		reply.Node = n.closestPrecedingNode(args.ID)
 	}
 	return nil
 }

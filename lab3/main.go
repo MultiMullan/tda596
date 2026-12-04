@@ -138,6 +138,7 @@ func main() {
 		}
 	}
 	go every(time.Duration(c.ts)*time.Millisecond, node.stabilize)
+	go every(time.Duration(c.tff)*time.Millisecond, node.fixFingers)
 
 	fmt.Printf("Node started at %s with ID %040x\n", self.Address, self.ID)
 	commandLoop(node)
@@ -151,7 +152,7 @@ func commandLoop(node *Node) {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) > 0 {
 
-			switch fields[0] {
+			switch strings.ToLower(fields[0]) {
 
 			case "ping":
 
@@ -172,7 +173,7 @@ func commandLoop(node *Node) {
 			case "lookupid":
 
 				if len(fields) != 2 {
-					fmt.Println("Usage: lookup <hex ID>")
+					fmt.Println("Usage: lookupid <hex ID>")
 					break
 				}
 
@@ -192,7 +193,7 @@ func commandLoop(node *Node) {
 			case "lookup":
 
 				if len(fields) != 2 {
-					fmt.Println("Usage: lookup <address>")
+					fmt.Println("Usage: lookup <name>")
 					break
 				}
 
@@ -204,7 +205,8 @@ func commandLoop(node *Node) {
 					fmt.Printf("Owner of %s (hash %040x) is %s with ID %040x\n", fields[1], key, foundNode.Address, foundNode.ID)
 				}
 
-			case "state":
+			case "printstate", "state":
+
 				node.mu.Lock()
 				fmt.Printf("Self: %s, ID: %040x\n", node.SelfRef.Address, node.SelfRef.ID)
 				if node.Predecessor != nil {
@@ -212,9 +214,24 @@ func commandLoop(node *Node) {
 				} else {
 					fmt.Println("Predecessor: nil")
 				}
+
 				for i, succ := range node.Successors {
 					fmt.Printf("Successor[%d]: %s, ID: %040x\n", i, succ.Address, succ.ID)
 				}
+
+				for i, finger := range node.FingerTable {
+
+					if i == 0 {
+						continue // Skip the first entry (index 0) as it's never used
+					}
+
+					if node.FingerTable[i].ID.Cmp(node.FingerTable[i-1].ID) == 0 && i > 1 {
+						continue // Skip printing duplicate fingers
+					}
+
+					fmt.Printf("Finger[%d]: %s, ID: %040x\n", i, finger.Address, finger.ID)
+				}
+
 				node.mu.Unlock()
 
 			default:
