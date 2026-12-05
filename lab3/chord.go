@@ -1,5 +1,4 @@
 // chord.go: node state, helpers and the Chord algorithm.
-// Rule: never hold n.mu during find() or call() (a node may call itself → deadlock).
 package main
 
 import (
