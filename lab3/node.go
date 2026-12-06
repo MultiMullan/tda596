@@ -143,8 +143,6 @@ func (n *Node) GetFile(args *GetFileArgs, reply *GetFileReply) error {
 
 	content, ok := n.Files[args.Name]
 
-	// Should i have a line for !ok? What should that look like?
-
 	reply.Found = ok
 	reply.Content = content
 	return nil
@@ -190,7 +188,7 @@ func (n *Node) dropIfNotMine(names []string) {
 	defer n.mu.Unlock()
 
 	if n.Predecessor == nil {
-		return // no predecessor, so we are the only node in the network. Keep all files.
+		return
 	}
 
 	for _, name := range names {

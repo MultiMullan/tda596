@@ -203,16 +203,16 @@ func commandLoop(node *Node) {
 				foundNode, err := node.find(key, node.SelfRef)
 				if err != nil {
 					fmt.Println("Error:", err)
+					break
 				} else {
 					fmt.Printf("Owner of %s (hash %040x) is %s with ID %040x\n", fields[1], key, foundNode.Address, foundNode.ID)
 				}
 
 				reply := GetFileReply{}
 				getErr := call(foundNode.Address, "Node.GetFile", &GetFileArgs{Name: fields[1]}, &reply)
+
 				if getErr != nil {
 					fmt.Println("Error:", getErr)
-				} else {
-					fmt.Printf("File %s found on node %s\n", fields[1], foundNode.Address)
 				}
 
 				if reply.Found {
