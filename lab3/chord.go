@@ -25,6 +25,8 @@ func (n *Node) create(r int) {
 	n.Successors = make([]NodeRef, r)
 	n.FingerTable = make([]NodeRef, m+1) // 1-indexed, so we need m+1 entries
 	n.Predecessor = nil
+	n.r = r
+	n.Files = make(map[string]string)
 
 	for i := 0; i < r; i++ {
 		n.Successors[i] = n.SelfRef
@@ -46,7 +48,9 @@ func (n *Node) join(joinAddr string, r int) error {
 	n.mu.Lock()
 	n.Predecessor = nil
 	n.Successors = make([]NodeRef, r)
+	n.r = r
 	n.FingerTable = make([]NodeRef, m+1) // 1-indexed, so we need m+1 entries
+	n.Files = make(map[string]string)
 
 	for i := 0; i < r; i++ {
 		n.Successors[i] = succ
@@ -91,13 +95,82 @@ func (n *Node) fixFingers() {
 	n.mu.Unlock()
 }
 
-// find: the client side of the lookup . Keep asking until someone says found.
+func (n *Node) checkPredecessor() {
+	n.mu.Lock()
+	pred := n.Predecessor
+	n.mu.Unlock()
+
+	if pred == nil {
+		return
+	}
+
+	var reply NodeRef
+	err := call(pred.Address, "Node.Ping", &Empty{}, &reply)
+
+	if err != nil {
+		n.mu.Lock()
+		if (n.Predecessor != nil) && (n.Predecessor.Address == pred.Address) {
+			n.Predecessor = nil
+		}
+		n.mu.Unlock()
+	}
+}
+
+// forget: Drop a dead node from MY tables.
+func (n *Node) forget(addr string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.SelfRef.Address == addr {
+		return // don't forget yourself
+	}
+
+	// Remove the node from the finger table
+	for i := 1; i <= m; i++ {
+		if n.FingerTable[i].Address == addr {
+			n.FingerTable[i] = n.SelfRef
+		}
+	}
+
+	// Remove the node from the predecessor
+	if n.Predecessor != nil && n.Predecessor.Address == addr {
+		n.Predecessor = nil
+	}
+
+	var keep []NodeRef
+	for _, s := range n.Successors {
+		if s.Address != addr {
+			keep = append(keep, s)
+		}
+	}
+
+	if len(keep) == 0 {
+		keep = []NodeRef{n.SelfRef} // if all successors are dead, keep self as successor
+	}
+	n.Successors = keep
+}
+
 func (n *Node) find(id *big.Int, start NodeRef) (NodeRef, error) {
+
+	var lastErr error
+	for attempts := 1; attempts <= 3; attempts++ {
+		owner, err := n.findOnce(id, start)
+		if err == nil {
+			return owner, nil // found the owner
+		}
+		lastErr = err // remember the last error, but try again
+	}
+	return NodeRef{}, lastErr // return the last error after 3 attempts
+}
+
+// find: the client side of the lookup . Keep asking until someone says found.
+func (n *Node) findOnce(id *big.Int, start NodeRef) (NodeRef, error) {
 	next := start
 	for steps := 0; steps < maxSteps; steps++ {
 		var reply FindReply
 		err := call(next.Address, "Node.FindSuccessor", &FindArgs{ID: id}, &reply)
 		if err != nil {
+			n.forget(next.Address) // forget the dead node
 			return NodeRef{}, err
 		}
 		if reply.Found {
@@ -113,28 +186,58 @@ func (n *Node) stabilize() {
 	// IMPORTANT: Only use lock before the RPC call.
 	n.mu.Lock()
 	self := n.SelfRef
-	succ := n.Successors[0]
+	succList := append([]NodeRef(nil), n.Successors...) // make a copy of the successor list
+	r := n.r
 	n.mu.Unlock()
 
-	var predReply PredReply
-	err := call(succ.Address, "Node.GetPredecessor", &Empty{}, &predReply)
+	succ := self // if everyone is dead, we are our own successor
+	var pred PredReply
 
-	if err != nil {
-		os.Stderr.WriteString("stabilize: " + err.Error() + "\n")
-		return
+	for _, s := range succList {
+
+		var pr PredReply
+		if err := call(s.Address, "Node.GetPredecessor", &Empty{}, &pr); err != nil {
+			continue // Skip this successor if the RPC call fails
+		}
+
+		succ = s
+		pred = pr
+		break // found a live successor, no need to check the rest
 	}
 
-	if predReply.Has && between(predReply.Node.ID, self.ID, succ.ID, false) {
-
-		succ = predReply.Node // Don't need to lock here, as we are not modifying the node's state yet
-		n.mu.Lock()           // Lock before modifying successors
-		n.Successors[0] = succ
-		n.mu.Unlock()
+	if pred.Has && between(pred.Node.ID, self.ID, succ.ID, false) {
+		succ = pred.Node
 	}
 
-	notifErr := call(succ.Address, "Node.Notify", &self, &Empty{})
+	// Build a new list, succ first, then ask succ for its successor list to fill the rest.
+	newList := []NodeRef{succ}
+	var sr SuccReply
+	if err := call(succ.Address, "Node.GetSuccessors", &Empty{}, &sr); err == nil {
+		newList = append(newList, sr.List...) // the ... spreads sr.List out into separate elements
+	} else {
+		newList = append(newList, succList...) // fallback to the old list if the RPC fails
+	}
+
+	if len(newList) > r {
+		newList = newList[:r] // truncate to r successors
+	}
+
+	n.mu.Lock()
+	n.Successors = newList
+	n.mu.Unlock()
+
+	var nr NotifyReply
+	// Notify our successor that we might be its predecessor.
+	notifErr := call(succ.Address, "Node.Notify", &self, &nr)
 	if notifErr != nil {
 		os.Stderr.WriteString("stabilize: " + notifErr.Error() + "\n")
+	}
+	if len(nr.Files) > 0 {
+		n.mu.Lock()
+		for name, content := range nr.Files {
+			n.Files[name] = content
+		}
+		n.mu.Unlock()
 	}
 }
 

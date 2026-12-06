@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -139,6 +140,7 @@ func main() {
 	}
 	go every(time.Duration(c.ts)*time.Millisecond, node.stabilize)
 	go every(time.Duration(c.tff)*time.Millisecond, node.fixFingers)
+	go every(time.Duration(c.tcp)*time.Millisecond, node.checkPredecessor)
 
 	fmt.Printf("Node started at %s with ID %040x\n", self.Address, self.ID)
 	commandLoop(node)
@@ -205,6 +207,20 @@ func commandLoop(node *Node) {
 					fmt.Printf("Owner of %s (hash %040x) is %s with ID %040x\n", fields[1], key, foundNode.Address, foundNode.ID)
 				}
 
+				reply := GetFileReply{}
+				getErr := call(foundNode.Address, "Node.GetFile", &GetFileArgs{Name: fields[1]}, &reply)
+				if getErr != nil {
+					fmt.Println("Error:", getErr)
+				} else {
+					fmt.Printf("File %s found on node %s\n", fields[1], foundNode.Address)
+				}
+
+				if reply.Found {
+					fmt.Printf("Content of %s:\n%s\n", fields[1], reply.Content)
+				} else {
+					fmt.Printf("File %s not found on node %s\n", fields[1], foundNode.Address)
+				}
+
 			case "printstate", "state":
 
 				node.mu.Lock()
@@ -232,7 +248,40 @@ func commandLoop(node *Node) {
 					fmt.Printf("Finger[%d]: %s, ID: %040x\n", i, finger.Address, finger.ID)
 				}
 
+				for name, content := range node.Files {
+					fmt.Printf("File: %s, Content: %s\n", name, content)
+				}
+
 				node.mu.Unlock()
+
+			case "storefile":
+
+				if len(fields) != 2 {
+					fmt.Println("Usage: storefile <path>")
+					break
+				}
+
+				data, err := os.ReadFile(fields[1])
+				if err != nil {
+					fmt.Println("Error reading file:", err)
+					break
+				}
+
+				name := filepath.Base(fields[1])
+				owner, err := node.find(hashString(name), node.SelfRef)
+				if err != nil {
+					fmt.Println("Error finding owner:", err)
+					break
+				}
+
+				var reply Empty
+				err = call(owner.Address, "Node.Store", &StoreArgs{Name: name, Content: string(data)}, &reply)
+
+				if err != nil {
+					fmt.Println("Error storing file:", err)
+				} else {
+					fmt.Printf("Stored file %s on node %s (ID %040x)\n", name, owner.Address, owner.ID)
+				}
 
 			default:
 				fmt.Println("Unknown command:", fields[0])
