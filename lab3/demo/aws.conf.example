@@ -14,8 +14,8 @@ IMAGE=yourdockerhubname/chord:latest
 # Nodes are spread round-robin: node 0 -> first host, node 1 -> second host, ... and around again.
 # With 4 hosts and 8 nodes, every host runs 2 nodes. Public IPs CHANGE when the lab restarts: check before the demo.
 HOSTS=(
-  "54.0.0.1 172.31.0.11"
-  "54.0.0.2 172.31.0.12"
-  "54.0.0.3 172.31.0.13"
-  "54.0.0.4 172.31.0.14"
+  "54.91.205.117 172.31.17.156"
+  "34.228.254.237 172.31.17.119"
+  "54.198.133.165 172.31.26.249"
+  "100.53.188.42 172.31.29.187"
 )
