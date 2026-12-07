@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"math/big"
+	"os"
 	"sync"
 	"time"
 )
@@ -14,12 +16,13 @@ type NodeRef struct {
 type Node struct {
 	mu          sync.Mutex
 	SelfRef     NodeRef
-	Successors  []NodeRef         // Successors[0] is the immediate successor, Successors[1] is the successor of Successors[0], etc.
-	Predecessor *NodeRef          // nil if no predecessor is known
-	FingerTable []NodeRef         // 1-indexed like suggested. [1...m] [0] is never used
-	next        int               // which finger fixFingers refreshes next. Lowercase because its never sent over RPC.
-	r           int               // number of successors to maintain
-	Files       map[string]string // map of filename to file content
+	Successors  []NodeRef           // Successors[0] is the immediate successor, Successors[1] is the successor of Successors[0], etc.
+	Predecessor *NodeRef            // nil if no predecessor is known
+	FingerTable []NodeRef           // 1-indexed like suggested. [1...m] [0] is never used
+	next        int                 // which finger fixFingers refreshes next. Lowercase because its never sent over RPC.
+	r           int                 // number of successors to maintain
+	Files       map[string]FileCopy // map of filename to file content
+	ts          time.Duration       // stabilize period, used for the lease length
 }
 
 type FindArgs struct{ ID *big.Int }
@@ -45,6 +48,13 @@ type GetFileReply struct {
 	Found   bool
 	Content string
 }
+
+type FileCopy struct {
+	Content string
+	Expires time.Time // only matters for files this node does NOT own.
+}
+
+type ReplicateArgs struct{ Files map[string]string }
 
 // Empty: argument type for RPCs that need no input.
 type Empty struct{}
@@ -130,9 +140,17 @@ func (n *Node) GetPredecessor(args *Empty, reply *PredReply) error {
 // Store: "keepthis file" (called by storefile, on the owner)
 func (n *Node) Store(args *StoreArgs, reply *Empty) error {
 	n.mu.Lock()
-	defer n.mu.Unlock()
+	n.Files[args.Name] = FileCopy{Content: args.Content} // Mine: no lease needed.
+	targets := n.replicaTargets()                        // get a copy of the targets while holding the lock
+	n.mu.Unlock()
 
-	n.Files[args.Name] = args.Content
+	for _, target := range targets {
+		var r Empty
+		err := call(target.Address, "Node.Replicate", &ReplicateArgs{Files: map[string]string{args.Name: args.Content}}, &r)
+		if err != nil {
+			os.Stderr.WriteString(fmt.Sprintf("store: failed to replicate %s to %s: %v\n", args.Name, target.Address, err))
+		}
+	}
 	return nil
 }
 
@@ -141,10 +159,10 @@ func (n *Node) GetFile(args *GetFileArgs, reply *GetFileReply) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	content, ok := n.Files[args.Name]
+	file, ok := n.Files[args.Name]
 
 	reply.Found = ok
-	reply.Content = content
+	reply.Content = file.Content
 	return nil
 }
 
@@ -156,45 +174,59 @@ func (n *Node) Notify(args *NodeRef, reply *NotifyReply) error {
 	if (n.Predecessor == nil) || (between(args.ID, n.Predecessor.ID, n.SelfRef.ID, false)) {
 		oldPred := n.Predecessor
 		reply.Files = make(map[string]string)
-		var moved []string
 
-		for name, content := range n.Files {
+		for name, file := range n.Files {
 			key := hashString(name)
 			give := (oldPred == nil && !between(key, args.ID, n.SelfRef.ID, true)) ||
 				(oldPred != nil && between(key, oldPred.ID, args.ID, true))
 			if give {
-				reply.Files[name] = content
-				moved = append(moved, name)
+				reply.Files[name] = file.Content
+				file.Expires = time.Now().Add(n.lease())
+				n.Files[name] = file
 			}
 		}
 
 		p := *args
 		n.Predecessor = &p
 
-		if len(moved) > 0 {
-			go func() {
-				time.Sleep(keepCopyFor)
-				n.dropIfNotMine(moved)
-			}()
-		}
 	}
 	return nil
 }
 
-const keepCopyFor = 5 * time.Second // seconds to keep a copy of a file after a handoff, in case the new owner is slow to store it
-// dropIfNotMine: runs once, keepCopyFor after a handoff. Delete the copies i no longer own.
-func (n *Node) dropIfNotMine(names []string) {
+func (n *Node) lease() time.Duration { return 3 * n.ts }
+
+// owns: Is key in (pred, self]? Called holds n.mu. Unknown pred -> false.
+func (n *Node) owns(key *big.Int) bool {
+
+	if n.Predecessor == nil {
+		return false
+	}
+
+	return between(key, n.Predecessor.ID, n.SelfRef.ID, true)
+}
+
+// replicaTargets: My successors, minus myself and duplicates (small riings with repeat nodes). Called holds n.mu.
+func (n *Node) replicaTargets() []NodeRef {
+
+	var out []NodeRef
+	seen := map[string]bool{n.SelfRef.Address: true} // a map used as a set; myself counts as already seen.
+	for _, s := range n.Successors {
+		if !seen[s.Address] {
+			seen[s.Address] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Replicate: "Keep these copies for me". Every push renews lease.
+func (n *Node) Replicate(args *ReplicateArgs, reply *Empty) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if n.Predecessor == nil {
-		return
+	for name, content := range args.Files {
+		n.Files[name] = FileCopy{Content: content, Expires: time.Now().Add(n.lease())}
 	}
 
-	for _, name := range names {
-		key := hashString(name)
-		if !between(key, n.Predecessor.ID, n.SelfRef.ID, true) {
-			delete(n.Files, name)
-		}
-	}
+	return nil
 }

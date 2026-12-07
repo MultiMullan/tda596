@@ -121,7 +121,7 @@ func main() {
 		ID:      id,
 	}
 
-	node := &Node{SelfRef: self}
+	node := &Node{SelfRef: self, ts: time.Duration(c.ts) * time.Millisecond}
 	startErr := startServer(node, self.Address)
 
 	if startErr != nil {
@@ -248,8 +248,12 @@ func commandLoop(node *Node) {
 					fmt.Printf("Finger[%d]: %s, ID: %040x\n", i, finger.Address, finger.ID)
 				}
 
-				for name, content := range node.Files {
-					fmt.Printf("File: %s, Content: %s\n", name, content)
+				for name, file := range node.Files {
+					if node.owns(hashString(name)) {
+						fmt.Printf("File: %s, Content: %s\n", name, file.Content)
+					} else {
+						fmt.Printf("Copy: %s, Content: %s, Expires: %.1f seconds\n", name, file.Content, time.Until(file.Expires).Seconds())
+					}
 				}
 
 				node.mu.Unlock()

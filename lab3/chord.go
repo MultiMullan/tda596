@@ -26,7 +26,7 @@ func (n *Node) create(r int) {
 	n.FingerTable = make([]NodeRef, m+1) // 1-indexed, so we need m+1 entries
 	n.Predecessor = nil
 	n.r = r
-	n.Files = make(map[string]string)
+	n.Files = make(map[string]FileCopy)
 
 	for i := 0; i < r; i++ {
 		n.Successors[i] = n.SelfRef
@@ -50,7 +50,7 @@ func (n *Node) join(joinAddr string, r int) error {
 	n.Successors = make([]NodeRef, r)
 	n.r = r
 	n.FingerTable = make([]NodeRef, m+1) // 1-indexed, so we need m+1 entries
-	n.Files = make(map[string]string)
+	n.Files = make(map[string]FileCopy)
 
 	for i := 0; i < r; i++ {
 		n.Successors[i] = succ
@@ -235,9 +235,49 @@ func (n *Node) stabilize() {
 	if len(nr.Files) > 0 {
 		n.mu.Lock()
 		for name, content := range nr.Files {
-			n.Files[name] = content
+			n.Files[name] = FileCopy{Content: content, Expires: time.Now().Add(n.lease())}
 		}
 		n.mu.Unlock()
+	}
+
+	defer n.replicate()
+}
+
+// replicate: Push the files I own to my successors (renews their leases), and drop expired copies i dont own.
+func (n *Node) replicate() {
+
+	n.mu.Lock()
+	if n.Predecessor == nil {
+		n.mu.Unlock()
+		return // no predecessor, so we don't know what files we own
+	}
+
+	owned := make(map[string]string)
+	now := time.Now()
+	for name, file := range n.Files {
+		if between(hashString(name), n.Predecessor.ID, n.SelfRef.ID, true) {
+			owned[name] = file.Content
+		} else if now.After(file.Expires) {
+			// Drop the expired copy
+			delete(n.Files, name)
+		}
+	}
+
+	targets := n.replicaTargets() // get a copy of the targets while holding the lock
+	n.mu.Unlock()
+
+	if len(owned) == 0 {
+		return // nothing to replicate
+	}
+
+	for _, target := range targets {
+		go func(t NodeRef) {
+			var r Empty
+			err := call(t.Address, "Node.Replicate", &ReplicateArgs{Files: owned}, &r)
+			if err != nil {
+				os.Stderr.WriteString(fmt.Sprintf("replicate: failed to replicate to %s: %v\n", t.Address, err))
+			}
+		}(target)
 	}
 }
 
