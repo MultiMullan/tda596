@@ -8,18 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+	"sort"
+	"errors"
 )
 
  
-// main starts one Chord node:
-//
+// main starts one Kademlia node:
 //  1. read and validate the flags
-//  2. build the node, then create a new ring or join an existing one
-//  3. start listening for RPCs from other nodes
-//  4. start the three periodic jobs (stabilize, check_predecessor, fix_fingers)
-//  5. read commands from stdin until the program is stopped (Ctrl+C)
-
+//  2. build the node and start listening for RPCs
+//  3. join an existing network if --ja/--jp are given
+//  4. read commands from stdin (Lookup, StoreFile, PrintState)
 func main() {
 
 	// read the flag
@@ -31,57 +29,25 @@ func main() {
 	}
 	n, err := NewNode(cfg)
 	if err != nil {
-		log.Println("Could not build a new node:", err)
+		log.Println("could not build a new node:", err)
 		os.Exit(1)
 	}
-	// if no --ja : n.create()
-	if cfg.JoinIP == "" {
-		n.create()
-	} else {
-		joinAddr := fmt.Sprintf("%s:%d", cfg.JoinIP, cfg.JoinPort)
-		err = n.join(joinAddr)
-		if err != nil {
-			log.Println("could not join:", err)
-			os.Exit(1)
-		}
-	}
-	log.Println("successor:", n.Successors[0].Address)
-
 	err = n.listen()
 	if err != nil {
 		log.Println("could not start listening:", err)
 		os.Exit(1)
 	}
 	log.Println(n.SelfRef)
-
-	// every --ts ms
-	go func() {
-		for {
-
-			n.stabilize()
-			n.promoteBackups()
-			n.replicateFiles()
-			time.Sleep(time.Duration(cfg.TS) * time.Millisecond)
-		}
-	}()
-
-	// every --tcp ms: if the predecessor doesn't answer, set it to nil
-	go func() {
-		for {
-
-			n.check_predecessor()
-			time.Sleep(time.Duration(cfg.TCP) * time.Millisecond)
-		}
-	}()
-
-	// every --tff ms
-	go func() {
-		for {
-
-			n.fix_fingers()
-			time.Sleep(time.Duration(cfg.TFF) * time.Millisecond)
-		}
-	}()
+	
+	if cfg.JoinIP != "" {
+		joinAddr := fmt.Sprintf("%s:%d", cfg.JoinIP, cfg.JoinPort)
+		err = n.join(joinAddr)
+		if err != nil {
+			log.Println("could not join:", err)
+			os.Exit(1)
+		}	
+	
+	}
 
 	// command loop (also keeps the program running)
 	s := bufio.NewScanner(os.Stdin)
@@ -99,8 +65,7 @@ func main() {
 				fmt.Println("Usage: Lookup <filename>")
 				continue
 			}
-			err := n.lookup(words[1])
-			if err != nil {
+			if err := n.lookup(words[1]); err != nil {
 				fmt.Println("error:", err)
 			}
 
@@ -109,8 +74,7 @@ func main() {
 				fmt.Println("Usage: StoreFile <path>")
 				continue
 			}
-			err := n.storeFile(words[1])
-			if err != nil {
+			if err := n.storeFile(words[1]); err != nil {
 				fmt.Println("error:", err)
 			}
 
@@ -126,93 +90,89 @@ func main() {
 
 }
 
-// lookup: find the file's owner, print it, and print the file.
+// lookup finds the K nodes closest to the file's hash (including ourselves),
 func (n *Node) lookup(filename string) error {
 
 	id := hashString(filename)
-	succ, err := find(id, n.SelfRef.Address)
-	if err != nil {
-		return err
-	}
-	log.Println("ID:", succ.ID)
-	ip, port, err := net.SplitHostPort(succ.Address)
-	if err != nil {
-		return err
-	}
-	log.Println("IP:", ip)
-	log.Println("Port:", port)
+	owners := n.findClosestInNetwork(id)
+	owners = append(owners, n.SelfRef)
+	
+	sort.Slice(owners, func(i, j int) bool {
+		destI := distance(owners[i].ID, id)
+		destJ := distance(owners[j].ID, id)
+		return destI.Cmp(destJ) < 0
+	})
 
-	var content string
-	err = call(succ.Address, "Node.GetFile", &filename, &content)
-	if err != nil {
-		return err
+	if len(owners) > K {
+		owners = owners[:K]
 	}
 
-	log.Println("content of the file:", content)
-	return nil
+	for _, node := range owners {
+
+		var content string
+		if err := call(node.Address, "Node.GetFile", &filename, &content); err != nil {
+			fmt.Println("Node is down", node.Address, err)
+			continue
+		}
+
+		log.Println("ID:", node.ID)
+		ip, port, err := net.SplitHostPort(node.Address)
+		if err != nil {
+			return err
+		}
+		log.Println("IP:", ip)
+		log.Println("Port:", port)
+
+		log.Println("content of the file:", content)
+		return nil
+	}
+
+	return errors.New("file not found")
 }
 
-// storeFile: read a local file, upload it to its owner (key = hash of the name),
-// and store a backup copy on the owner's successor.
+// storeFile reads a local file and stores it on the K nodes closest to the
 func (n *Node) storeFile(path string) error {
 
 	filename := filepath.Base(path)
 	id := hashString(filename)
-	owner, err := find(id, n.SelfRef.Address)
-	if err != nil {
-		return err
-	}
+
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	args := StoreArgs{Name: filename, Content: string(contents)}
-	var ok bool
-	if err := call(owner.Address, "Node.Store", &args, &ok); err != nil {
-		return err
+
+	owners := n.findClosestInNetwork(id)
+	owners = append(owners, n.SelfRef)
+
+	sort.Slice(owners, func(i, j int) bool {
+		destI := distance(owners[i].ID, id)
+		destJ := distance(owners[j].ID, id)
+		return destI.Cmp(destJ) < 0
+	})
+
+	if len(owners) > K {
+		owners = owners[:K]
 	}
 
-	// backup: ask the owner for its successors, copy the file to the first one
-	var succList []NodeRef
-	if err := call(owner.Address, "Node.GetSuccessors", &ok, &succList); err != nil {
-		log.Println("warning: no backup made:", err)
-		return nil // the file is stored on the owner, so StoreFile still worked
-	}
-
-	if len(succList) > 0 && succList[0].Address != owner.Address {
-		backup := succList[0]
-		if err := call(backup.Address, "Node.StoreBackup", &args, &ok); err != nil {
-			log.Println("warning: backup failed:", err)
+	for _, node := range owners {
+		if node.ID.Cmp(n.SelfRef.ID) == 0 {
+			n.mu.Lock()
+			// save lockl
+			n.Files[filename] = string(contents)
+			n.mu.Unlock()
+			continue
+		}
+		args := StoreArgs{Name: filename, Content: string(contents), Sender: n.SelfRef}
+		var ok bool
+		if err := call(node.Address, "Node.Store", &args, &ok); err != nil {
+			fmt.Println("store failed on", node.Address, err)
+			continue
 		}
 	}
-
 	return nil
 }
 
-func (n *Node) replicateFiles() {
-
-	n.mu.Lock()
-	self := n.SelfRef
-	succ := n.Successors[0]
-	copyFile := make(map[string]string)
-	for name, content := range n.Files {
-		copyFile[name] = content
-	}
-	n.mu.Unlock()
-	if succ.Address == self.Address {
-		return
-	}
-	for name, content := range copyFile {
-		args := StoreArgs{Name: name, Content: content}
-		var ok bool
-		if err := call(succ.Address, "Node.StoreBackup", &args, &ok); err != nil {
-			return
-		}
-	}
-	
-}
-
-// printState: print self, successors, fingers (repeats skipped), files, predecessor.
+// printState prints our own ID, IP and port, every non-empty bucket with
 func (n *Node) printState() {
 
 	n.mu.Lock()
@@ -226,48 +186,28 @@ func (n *Node) printState() {
 		return
 	}
 	log.Println("SelfRef IP:", ip)
-	log.Println("SelfRef P:", port)
+	log.Println("SelfRef Port:", port)
 
-	for i := 0; i < len(n.Successors); i++ {
-		log.Println("Each successor ID:", n.Successors[i].ID)
-
-		succIP, succPort, err := net.SplitHostPort(n.Successors[i].Address)
-		if err != nil {
-			log.Println("Failed to parse successor", i, n.Successors[i].Address, err)
+	// buckets
+	for i := 0; i < len(n.Buckets); i++ {
+	
+		if len(n.Buckets[i]) == 0 {
 			continue
 		}
-		log.Println("Each successor IP:", succIP)
-		log.Println("Each successor Port:", succPort)
+		log.Println("Buckets:", i)
+		for _, node := range n.Buckets[i] {
 
+			log.Println("ID:", node.ID)
+			ip, port, err := net.SplitHostPort(node.Address)
+			if err != nil {
+				log.Println("failed to parse address node.Address", node.Address)
+				continue
+			}
+			log.Println("SelfRef IP:", ip)
+			log.Println("SelfRef Port:", port)
+		}
 	}
-
-	for i := 1; i < M+1; i++ {
-		if i > 1 && n.FingerTable[i].Address == n.FingerTable[i-1].Address {
-			continue
-		}
-		log.Println("Finger", i, "ID:", n.FingerTable[i].ID)
-
-		finIP, finPort, err := net.SplitHostPort(n.FingerTable[i].Address)
-		if err != nil {
-			log.Println("Failed to parse FingerTable", i, n.FingerTable[i].Address, err)
-			continue
-		}
-		log.Println("Each finger table IP:", finIP)
-		log.Println("Each finger table Port:", finPort)
-
-	}
-
 	for name := range n.Files {
 		log.Println("Stored file:", name)
-	}
-
-	for name := range n.BackFiles {
-		log.Println("Stored BackFiles:", name)
-	}
-
-	if n.Predecessor != nil {
-		log.Println("Predecessor:", n.Predecessor.Address)
-	} else {
-		log.Println("Predecessor: none")
 	}
 }

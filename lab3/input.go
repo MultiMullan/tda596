@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha1"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,10 +28,6 @@ func parseFlags() Config {
 	flag.IntVar(&c.Port, "p", 0, "port to bind to and listen on (required)")
 	flag.StringVar(&c.JoinIP, "ja", "", "IP address of an existing node to join")
 	flag.IntVar(&c.JoinPort, "jp", 0, "port of an existing node to join")
-	flag.IntVar(&c.TS, "ts", 0, "ms between stabilize calls [1,60000]")
-	flag.IntVar(&c.TFF, "tff", 0, "ms between fix fingers calls [1,60000]")
-	flag.IntVar(&c.TCP, "tcp", 0, "ms between check predecessor calls [1,60000]")
-	flag.IntVar(&c.R, "r", 0, "number of successors to keep [1,32]")
 	flag.StringVar(&c.ID, "i", "", "optional ID that overrides the SHA1 of ip:port")
 	flag.Parse()
 	return c
@@ -81,30 +76,5 @@ func validate(c Config) error {
 	if err := validateJoin(c.JoinIP, c.JoinPort); err != nil {
 		return err
 	}
-
-	if err := checkRange("--ts", c.TS, 1, 60000); err != nil {
-		return err
-	}
-
-	if err := checkRange("--tff", c.TFF, 1, 60000); err != nil {
-		return err
-	}
-
-	if err := checkRange("--tcp", c.TCP, 1, 60000); err != nil {
-		return err
-	}
-
-	if err := checkRange("-r", c.R, 1, 32); err != nil {
-		return err
-	}
 	return nil
-}
-
-// nodeID returns -i if given, otherwise the SHA1 of "ip:port" in hex.
-func nodeID(c Config) string {
-	if c.ID != "" {
-		return c.ID
-	}
-	sum := sha1.Sum([]byte(fmt.Sprintf("%s:%d", c.IP, c.Port)))
-	return fmt.Sprintf("%x", sum)
 }
