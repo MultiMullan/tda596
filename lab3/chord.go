@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"sync"
+	"time"
 )
 
 // Information needed to indentify and contact a Chord node
@@ -120,7 +121,7 @@ func (n *Node) create() {
 // join enters a ring via address, then takes over files that now belong to us.
 func (n *Node) join(address string) error {
 
-	succ, err := find(n.SelfRef.ID, address)
+	succ, _, _, err := find(n.SelfRef.ID, address)
 	if err != nil {
 		return err
 	}
@@ -223,7 +224,7 @@ func (n *Node) fix_fingers() {
 	n.mu.Unlock()
 
 	target := jump(self.ID, i)
-	succ, err := find(target, self.Address)
+	succ, _, _, err := find(target, self.Address)
 	if err != nil {
 		return
 	}
@@ -272,8 +273,9 @@ func (n *Node) closestPrecedingNode(id *big.Int) NodeRef {
 
 // iterative lookup loop (maxSteps)
 // find returns the successor of id by asking nodes one by one (iterative).
-func find(id *big.Int, start string) (NodeRef, error) {
+func find(id *big.Int, start string) (NodeRef, int, time.Duration, error) {
 
+	startTime := time.Now()
 	args := FindSuccessorArgs{ID: id}
 
 	found, nextNode := false, NodeRef{Address: start}
@@ -281,14 +283,17 @@ func find(id *big.Int, start string) (NodeRef, error) {
 	for !found && i < M {
 		reply := FindSuccessorReply{}
 		if err := call(nextNode.Address, "Node.FindSuccessor", &args, &reply); err != nil {
-			return NodeRef{}, err
+			return NodeRef{}, i, time.Since(startTime), err
+
 		}
+		
 		found, nextNode = reply.Found, reply.Next
 		i += 1
 
 	}
+	elapsed := time.Since(startTime)
 	if found {
-		return nextNode, nil
+		return nextNode, i, elapsed, nil
 	}
-	return NodeRef{}, errors.New("could not find the successor")
+	return NodeRef{}, i, elapsed, errors.New("could not find the successor")
 }

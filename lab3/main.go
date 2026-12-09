@@ -7,11 +7,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
- 
 // main starts one Chord node:
 //
 //  1. read and validate the flags
@@ -118,6 +118,22 @@ func main() {
 
 			n.printState()
 
+		case "Benchmark":
+			if len(words) < 3 {
+				fmt.Println("Usage: Benchmark <filename> <runs>")
+				continue
+			}
+
+			runs, err := strconv.Atoi(words[2])
+			if err != nil || runs <= 0 {
+				fmt.Println("Invalid number of runs")
+				continue
+			}
+
+			err = n.benchmark(words[1], runs)
+			if err != nil {
+				fmt.Println("Benchmark error:", err)
+			}
 		default:
 			fmt.Println("unknown command:", words[0])
 		}
@@ -129,11 +145,14 @@ func main() {
 // lookup: find the file's owner, print it, and print the file.
 func (n *Node) lookup(filename string) error {
 
+	lookupStart := time.Now()
 	id := hashString(filename)
-	succ, err := find(id, n.SelfRef.Address)
+	succ, rpcCalls, searchTime, err := find(id, n.SelfRef.Address)
 	if err != nil {
 		return err
 	}
+
+	fmt.Printf("Search time: %v, RPC calls: %d\n", searchTime, rpcCalls)
 	log.Println("ID:", succ.ID)
 	ip, port, err := net.SplitHostPort(succ.Address)
 	if err != nil {
@@ -149,6 +168,7 @@ func (n *Node) lookup(filename string) error {
 	}
 
 	log.Println("content of the file:", content)
+	fmt.Printf("Total lookup time: %v\n", time.Since(lookupStart))
 	return nil
 }
 
@@ -158,7 +178,7 @@ func (n *Node) storeFile(path string) error {
 
 	filename := filepath.Base(path)
 	id := hashString(filename)
-	owner, err := find(id, n.SelfRef.Address)
+	owner, _, _, err := find(id, n.SelfRef.Address)
 	if err != nil {
 		return err
 	}
@@ -209,7 +229,7 @@ func (n *Node) replicateFiles() {
 			return
 		}
 	}
-	
+
 }
 
 // printState: print self, successors, fingers (repeats skipped), files, predecessor.
