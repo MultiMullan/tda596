@@ -287,6 +287,13 @@ func commandLoop(node *Node) {
 					fmt.Printf("Stored file %s on node %s (ID %040x)\n", name, owner.Address, owner.ID)
 				}
 
+			case "bench": // bench[N]: N random lookups from this node
+				count := 100
+				if len(fields) == 2 {
+					fmt.Sscanf(fields[1], "%d", &count)
+				}
+				node.bench(count)
+
 			default:
 				fmt.Println("Unknown command:", fields[0])
 			}
