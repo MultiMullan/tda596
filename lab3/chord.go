@@ -12,7 +12,8 @@ import (
 )
 
 const M = 160
-const K = 4       // Max nodes per bucket
+const K = 4 // Max nodes per bucket
+const alpha = 3 // FindNode calls sent at the same time
 
 // Information needed to indentify and contact a Chord node
 type NodeRef struct {
@@ -23,12 +24,12 @@ type NodeRef struct {
 
 // The state of a Chord node
 type Node struct {
-	SelfRef     NodeRef
+	SelfRef NodeRef
 	// Kademlia routing table: Buckets[i] holds up to K nodes whose XOR
 	// distance from us has its highest set bit at position i (0..M-1).
 	Buckets [][]NodeRef
-	Files      map[string]string
-	mu         sync.Mutex
+	Files  map[string]string
+	mu     sync.Mutex
 }
 
 type PingArgs struct {
@@ -114,9 +115,9 @@ func (n *Node) bucketIndex(a *big.Int) int{
 func (n *Node) updateBucket(args *NodeRef) {
 
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	index := n.bucketIndex(args.ID)
 	if index == -1 {
+		n.mu.Unlock()
 		return
 	}
 	for i := 0; i < len(n.Buckets[index]); i++ {
@@ -124,28 +125,67 @@ func (n *Node) updateBucket(args *NodeRef) {
 		if node.ID.Cmp(args.ID) == 0 {
 			n.Buckets[index] = slices.Delete(n.Buckets[index], i, i+1)
 			n.Buckets[index] = append(n.Buckets[index], node)
+			n.mu.Unlock()
 			return
 		}
 
 	}
 	if len(n.Buckets[index]) < K {
 		n.Buckets[index] = append(n.Buckets[index], *args)
+		n.mu.Unlock()
 		return
 	}
 	oldest := n.Buckets[index][0]
+	n.mu.Unlock()
 	p := PingArgs{Sender: n.SelfRef}
 	var reply PingReply
 	err := call(oldest.Address, "Node.Ping", &p, &reply)
 
-	n.Buckets[index] = slices.Delete(n.Buckets[index], 0, 1)
+	alive := false
 	if err == nil && reply.Alive {
-		n.Buckets[index] = append(n.Buckets[index], oldest)
-	}else {
-		n.Buckets[index] = append(n.Buckets[index], *args)
+		alive = true
 	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	bucket := n.Buckets[index]
+	if !contains(bucket, oldest) || contains(bucket, *args) {
+		return
+	}
+
+	for i := range bucket {
+		if bucket[i].ID.Cmp(oldest.ID) == 0 {
+			bucket = slices.Delete(bucket, i, i+1)
+			break
+		}
+	}
+	if alive {
+		bucket = append(bucket, oldest)
+	}else {
+		bucket = append(bucket, *args) 
+	}
+	n.Buckets[index] = bucket
 	
 }
 
+ 
+// removeFromBucket forgets a node that did not answer, so we stop handing it
+// out to other nodes.
+func (n *Node) removeFromBucket(node NodeRef) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	index := n.bucketIndex(node.ID)
+	if index == -1 {
+		return
+	}
+	for i := range n.Buckets[index] {
+		if n.Buckets[index][i].ID.Cmp(node.ID) == 0 {
+			n.Buckets[index] = slices.Delete(n.Buckets[index], i, i+1)
+			return
+		}
+	}
+}
 
 // join enters the network through one known node: ping it to learn its ID,
 // save it, then search for our own ID so we and our neighbours learn each other.
@@ -204,16 +244,23 @@ func (n *Node) FindNode(args *FindNodeArgs, reply *FindNodeReply) error {
 	return nil
 }
 
-
 // findClosestInNetwork searches the network for the K nodes closest to id:
-// start with our own closest nodes, ask each of them with FindNode, and merge
-// the answers (skipping ourselves and duplicates). Does not include ourselves.
+// start with our own closest nodes, ask up to alpha of them AT THE SAME TIME
+// with FindNode, merge the answers (skipping ourselves, dead nodes and
+// duplicates), and repeat until all K closest have been asked.
+// Does not include ourselves. 
 func (n *Node) findClosestInNetwork(id *big.Int) ([]NodeRef, int) {
  
 	rpcCalls := 0
 	bestNodes := append([]NodeRef{}, n.findClosestNodes(id)...)
 	asked := make(map[string]bool) // nodes we already asked (by ID)
 	dead := make(map[string]bool)  // nodes that did not answer
+ 
+	type answer struct {
+		node  NodeRef
+		nodes []NodeRef
+		err   error
+	}
  
 	for {
 		// keep only the K closest
@@ -226,39 +273,63 @@ func (n *Node) findClosestInNetwork(id *big.Int) ([]NodeRef, int) {
 			bestNodes = bestNodes[:K]
 		}
  
-		// pick the closest node we have not asked yet
-		next := -1
-		for i, node := range bestNodes {
-			if !asked[node.ID.String()] {
-				next = i
-				break
+		// pick up to alpha of the closest nodes we have not asked yet
+		var batch []NodeRef
+		for _, node := range bestNodes {
+			if !asked[node.ID.String()] && len(batch) < alpha {
+				batch = append(batch, node)
 			}
 		}
-		if next == -1 {
+		if len(batch) == 0 {
 			break // everyone in the list has been asked: done
 		}
-		node := bestNodes[next]
-		asked[node.ID.String()] = true
  
-		args := FindNodeArgs{Sender: n.SelfRef, TargetID: id}
-		reply := FindNodeReply{}
-		rpcCalls++
-		if err := call(node.Address, "Node.FindNode", &args, &reply); err != nil {
-			dead[node.ID.String()] = true
-			bestNodes = slices.Delete(bestNodes, next, next+1)
-			continue
+		// ask them all at the same time, each in its own goroutine
+		answers := make(chan answer, len(batch))
+		for _, node := range batch {
+			asked[node.ID.String()] = true
+			rpcCalls++
+			go func(node NodeRef) {
+				args := FindNodeArgs{Sender: n.SelfRef, TargetID: id}
+				reply := FindNodeReply{}
+				err := call(node.Address, "Node.FindNode", &args, &reply)
+				answers <- answer{node, reply.Nodes, err}
+			}(node)
 		}
-		n.updateBucket(&node)
  
-		// add the nodes it told us about (not ourselves, dead nodes or duplicates)
-		for _, r := range reply.Nodes {
-			if r.ID == nil || r.ID.Cmp(n.SelfRef.ID) == 0 {
+		// collect the answers
+		for range batch {
+			a := <-answers
+			if a.err != nil {
+				// dead: drop it here and from our buckets, then refill the
+				// list from our buckets so it does not shrink
+				dead[a.node.ID.String()] = true
+				for i := range bestNodes {
+					if bestNodes[i].ID.Cmp(a.node.ID) == 0 {
+						bestNodes = slices.Delete(bestNodes, i, i+1)
+						break
+					}
+				}
+				n.removeFromBucket(a.node)
+				for _, r := range n.findClosestNodes(id) {
+					if !dead[r.ID.String()] && !contains(bestNodes, r) {
+						bestNodes = append(bestNodes, r)
+					}
+				}
 				continue
 			}
-			if dead[r.ID.String()] || contains(bestNodes, r) {
-				continue
+			n.updateBucket(&a.node)
+ 
+			// add the nodes it told us about (not ourselves, dead nodes or duplicates)
+			for _, r := range a.nodes {
+				if r.ID == nil || r.ID.Cmp(n.SelfRef.ID) == 0 {
+					continue
+				}
+				if dead[r.ID.String()] || contains(bestNodes, r) {
+					continue
+				}
+				bestNodes = append(bestNodes, r)
 			}
-			bestNodes = append(bestNodes, r)
 		}
 	}
 	return bestNodes, rpcCalls

@@ -5,19 +5,30 @@ import (
 	"net"
 	"net/http"
 	"net/rpc"
+	"time"
 )
 
 // call runs method on the node at address. An error usually means it is dead.
 func call(address string, method string, request interface{}, reply interface{}) error {
 
-	listener, err := rpc.DialHTTP("tcp", address)
-	if err != nil {
-		return fmt.Errorf("could not connect to %s: %v", address, err)
-	}
+	done := make(chan error, 1)
+	go func() {
 
-	err = listener.Call(method, request, reply)
-	listener.Close()
-	return err
+		listener, err := rpc.DialHTTP("tcp", address)
+		if err != nil {
+			done <- fmt.Errorf("could not connect to %s: %v", address, err)
+			return
+		}
+		defer listener.Close()
+		done <- listener.Call(method, request, reply)
+		
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		return fmt.Errorf("%s did not answer in time", address)
+	}
 
 }
 

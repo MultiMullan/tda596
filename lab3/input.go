@@ -22,12 +22,18 @@ type Config struct {
 }
 
 // parseFlags reads the command line into a Config.
+// --ts --tff --tcp -r are accepted so the same start command works for Chord
+// and Kademlia; Kademlia does not use them.
 func parseFlags() Config {
 	var c Config
 	flag.StringVar(&c.IP, "a", "", "IP address to bind to and advertise (required)")
 	flag.IntVar(&c.Port, "p", 0, "port to bind to and listen on (required)")
 	flag.StringVar(&c.JoinIP, "ja", "", "IP address of an existing node to join")
 	flag.IntVar(&c.JoinPort, "jp", 0, "port of an existing node to join")
+	flag.IntVar(&c.TS, "ts", 0, "accepted, not used by Kademlia")
+	flag.IntVar(&c.TFF, "tff", 0, "accepted, not used by Kademlia")
+	flag.IntVar(&c.TCP, "tcp", 0, "accepted, not used by Kademlia")
+	flag.IntVar(&c.R, "r", 0, "accepted, not used by Kademlia")
 	flag.StringVar(&c.ID, "i", "", "optional ID that overrides the SHA1 of ip:port")
 	flag.Parse()
 	return c

@@ -50,6 +50,14 @@ func main() {
 
 	}
 
+	// republish every 5 s: send our files to the K closest nodes again
+	go func() {
+		for {
+			time.Sleep(5 * time.Second)
+			n.republish()
+		}
+	}()
+
 	// command loop (also keeps the program running)
 	s := bufio.NewScanner(os.Stdin)
 	for s.Scan() {
@@ -131,7 +139,13 @@ func (n *Node) lookup(filename string) (int, time.Duration, error) {
 		var content string
 		rpcCalls++
 		if err := call(node.Address, "Node.GetFile", &filename, &content); err != nil {
-			fmt.Println("Node is down", node.Address, err)
+
+			if strings.Contains(err.Error(), "not found") {
+				fmt.Println("File not on", node.Address)
+			} else {
+
+				fmt.Println("Node is down", node.Address, err)
+			}
 			continue
 		}
 
@@ -150,17 +164,10 @@ func (n *Node) lookup(filename string) (int, time.Duration, error) {
 	return rpcCalls, searchTime, errors.New("file not found")
 }
 
-// storeFile reads a local file and stores it on the K nodes closest to the
-func (n *Node) storeFile(path string) error {
+// storeToClosest saves a file on the K nodes closest to its key (ourselves included).
+func (n *Node) storeToClosest(name string, content string) []NodeRef {
 
-	filename := filepath.Base(path)
-	id := hashString(filename)
-
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-
+	id := hashString(name)
 	owners, _ := n.findClosestInNetwork(id)
 	owners = append(owners, n.SelfRef)
 
@@ -174,24 +181,45 @@ func (n *Node) storeFile(path string) error {
 		owners = owners[:K]
 	}
 
+	args := StoreArgs{Name: name, Content: content, Sender: n.SelfRef}
 	for _, node := range owners {
-		fmt.Println("Selected storage node:", node.Address)
-		if node.ID.Cmp(n.SelfRef.ID) == 0 {
-			n.mu.Lock()
-			// save lockl
-			n.Files[filename] = string(contents)
-			n.mu.Unlock()
-			continue
-		}
-		args := StoreArgs{Name: filename, Content: string(contents), Sender: n.SelfRef}
 		var ok bool
-		if err := call(node.Address, "Node.Store", &args, &ok); err != nil {
-			fmt.Println("store failed on", node.Address, err)
-			continue
+		if node.ID.Cmp(n.SelfRef.ID) == 0 {
+			n.Store(&args, &ok)
+	
+		}else {
+			call(node.Address, "Node.Store", &args, &ok)
 		}
-		fmt.Println("Store result:", ok, "on", node.Address)
+	}
+	return owners
+	
+}
+
+//storeFile reads a local file and stores it on the K closest nodes.
+func (n *Node) storeFile(path string) error {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	owners := n.storeToClosest(filepath.Base(path), string(contents))
+	for _, node := range owners {
+		fmt.Println("Stored on:", node.Address)
 	}
 	return nil
+}
+ 
+// republish: store every file we hold again, so lost copies are replaced.
+func (n *Node) republish() {
+	n.mu.Lock()
+	files := make(map[string]string)
+	for name, content := range n.Files {
+		files[name] = content
+	}
+	n.mu.Unlock()
+ 
+	for name, content := range files {
+		n.storeToClosest(name, content)
+	}
 }
 
 // printState prints our own ID, IP and port, every non-empty bucket with
@@ -225,8 +253,8 @@ func (n *Node) printState() {
 				log.Println("failed to parse address node.Address", node.Address)
 				continue
 			}
-			log.Println("SelfRef IP:", ip)
-			log.Println("SelfRef Port:", port)
+			log.Println("Node IP:", ip)
+			log.Println("Node Port:", port)
 		}
 	}
 	for name := range n.Files {
