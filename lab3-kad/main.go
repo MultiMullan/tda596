@@ -132,14 +132,7 @@ func main() {
 		ID:      id,
 	}
 
-	node := &Node{SelfRef: self, ts: time.Duration(c.ts) * time.Millisecond, k: c.k, alpha: c.alpha}
-	startErr := startServer(node, self.Address)
-
-	if startErr != nil {
-		fmt.Fprintln(os.Stderr, "Error:", startErr)
-		os.Exit(1)
-	}
-
+	node := &Node{SelfRef: self, ts: time.Duration(c.ts) * time.Millisecond, tcp: time.Duration(c.tcp) * time.Millisecond, k: c.k, alpha: c.alpha, Files: make(map[string]FileCopy)}
 	if c.joinIP == "" {
 		node.create(c.r)
 	} else {
@@ -148,6 +141,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "Error:", err)
 			os.Exit(1)
 		}
+	}
+	if startErr := startServer(node, self.Address); startErr != nil {
+		fmt.Fprintln(os.Stderr, "Error:", startErr)
+		os.Exit(1)
 	}
 	go every(time.Duration(c.ts)*time.Millisecond, node.stabilize)
 	go every(time.Duration(c.tff)*time.Millisecond, node.refreshBuckets)
@@ -268,6 +265,13 @@ func commandLoop(node *Node) {
 
 				node.mu.Unlock()
 
+			case "bench": // bench [N]: N random lookups from this node
+				count := 100
+				if len(fields) == 2 {
+					fmt.Sscanf(fields[1], "%d", &count)
+				}
+				node.bench(count)
+
 			case "storefile":
 
 				if len(fields) != 2 {
@@ -296,13 +300,6 @@ func commandLoop(node *Node) {
 				} else {
 					fmt.Printf("Stored file %s on node %s (ID %040x)\n", name, owner.Address, owner.ID)
 				}
-
-			case "bench": // bench[N]: N random lookups from this node
-				count := 100
-				if len(fields) == 2 {
-					fmt.Sscanf(fields[1], "%d", &count)
-				}
-				node.bench(count)
 
 			default:
 				fmt.Println("Unknown command:", fields[0])

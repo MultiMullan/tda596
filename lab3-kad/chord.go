@@ -35,16 +35,27 @@ func (n *Node) create(r int) {
 // join: enter the ring that the node at joinAddr is part of.
 func (n *Node) join(joinAddr string, r int) error {
 
-	succ, err := n.find(n.SelfRef.ID, NodeRef{Address: joinAddr})
-	if err != nil {
-		return err
+	var succ NodeRef
+	var err error
+	for try := 1; ; try++ {
+		succ, err = n.find(n.SelfRef.ID, NodeRef{Address: joinAddr})
+		if err == nil && succ.Address != n.SelfRef.Address {
+			break // found a real successor
+		}
+		if try == 10 {
+			if err == nil {
+				err = fmt.Errorf("join: the ring still points to my old self")
+			}
+			return err
+		}
+		time.Sleep(n.ts) // the old me is still in the ring: wait for it to be forgotten
 	}
 
 	n.mu.Lock()
 	n.Predecessor = nil
 	n.Successors = make([]NodeRef, r)
 	n.r = r
-	n.Files = make(map[string]FileCopy)
+	// (Files is made in main, before anything can call us)
 
 	for i := 0; i < r; i++ {
 		n.Successors[i] = succ
@@ -142,7 +153,8 @@ func (n *Node) findStats(id *big.Int, start NodeRef, st *LookupStats) (NodeRef, 
 		if err == nil {
 			return owner, nil // found the owner
 		}
-		lastErr = err // remember the last error, but try again
+		lastErr = err    // remember the last error, but try again
+		time.Sleep(n.ts) // give stabilize a round to repair the ring
 	}
 
 	return NodeRef{}, lastErr // return the last error after 3 attempts

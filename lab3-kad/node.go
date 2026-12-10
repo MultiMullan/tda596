@@ -23,6 +23,7 @@ type Node struct {
 	r           int                 // number of successors to maintain
 	Files       map[string]FileCopy // map of filename to file content
 	ts          time.Duration       // stabilize period, used for the lease length
+	tcp         time.Duration       // check-predecessor period, also part of the lease
 }
 
 type FindArgs struct{ ID *big.Int }
@@ -185,7 +186,7 @@ func (n *Node) Notify(args *NodeRef, reply *NotifyReply) error {
 	return nil
 }
 
-func (n *Node) lease() time.Duration { return 3 * n.ts }
+func (n *Node) lease() time.Duration { return 3*n.ts + n.tcp + 2*callTimeout }
 
 // owns: Is key in (pred, self]? Called holds n.mu. Unknown pred -> false.
 func (n *Node) owns(key *big.Int) bool {
