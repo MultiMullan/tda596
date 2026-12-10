@@ -41,6 +41,7 @@ PrintState                 # panes 1, 3, 5, 6: file stored again
 ## Stop everything
 
 ```bash
-tmux kill-session -t chord
-pkill -f "kad -a"
+pgrep -af kad                  # list running nodes
+tmux kill-session -t chord     # close the tmux window
+pkill -x kad                   # stop all nodes
 ```

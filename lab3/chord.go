@@ -208,8 +208,9 @@ func (n *Node) FindNode(args *FindNodeArgs, reply *FindNodeReply) error {
 // findClosestInNetwork searches the network for the K nodes closest to id:
 // start with our own closest nodes, ask each of them with FindNode, and merge
 // the answers (skipping ourselves and duplicates). Does not include ourselves.
-func (n *Node) findClosestInNetwork(id *big.Int) []NodeRef {
+func (n *Node) findClosestInNetwork(id *big.Int) ([]NodeRef, int) {
  
+	rpcCalls := 0
 	bestNodes := append([]NodeRef{}, n.findClosestNodes(id)...)
 	asked := make(map[string]bool) // nodes we already asked (by ID)
 	dead := make(map[string]bool)  // nodes that did not answer
@@ -241,6 +242,7 @@ func (n *Node) findClosestInNetwork(id *big.Int) []NodeRef {
  
 		args := FindNodeArgs{Sender: n.SelfRef, TargetID: id}
 		reply := FindNodeReply{}
+		rpcCalls++
 		if err := call(node.Address, "Node.FindNode", &args, &reply); err != nil {
 			dead[node.ID.String()] = true
 			bestNodes = slices.Delete(bestNodes, next, next+1)
@@ -259,7 +261,7 @@ func (n *Node) findClosestInNetwork(id *big.Int) []NodeRef {
 			bestNodes = append(bestNodes, r)
 		}
 	}
-	return bestNodes
+	return bestNodes, rpcCalls
 }
  
 // contains reports whether a node with the same ID is already in list.

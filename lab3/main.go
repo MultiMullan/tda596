@@ -2,17 +2,18 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sort"
-	"errors"
+	"strconv"
+	"strings"
+	"time"
 )
 
- 
 // main starts one Kademlia node:
 //  1. read and validate the flags
 //  2. build the node and start listening for RPCs
@@ -38,15 +39,15 @@ func main() {
 		os.Exit(1)
 	}
 	log.Println(n.SelfRef)
-	
+
 	if cfg.JoinIP != "" {
 		joinAddr := fmt.Sprintf("%s:%d", cfg.JoinIP, cfg.JoinPort)
 		err = n.join(joinAddr)
 		if err != nil {
 			log.Println("could not join:", err)
 			os.Exit(1)
-		}	
-	
+		}
+
 	}
 
 	// command loop (also keeps the program running)
@@ -65,10 +66,11 @@ func main() {
 				fmt.Println("Usage: Lookup <filename>")
 				continue
 			}
-			if err := n.lookup(words[1]); err != nil {
+			rpcCalls, searchTime, err := n.lookup(words[1])
+			if err != nil {
 				fmt.Println("error:", err)
 			}
-
+			fmt.Printf("Search time: %v | RPC calls: %d\n", searchTime, rpcCalls)
 		case "StoreFile":
 			if len(words) < 2 {
 				fmt.Println("Usage: StoreFile <path>")
@@ -82,6 +84,21 @@ func main() {
 
 			n.printState()
 
+		case "Benchmark":
+			if len(words) < 3 {
+				fmt.Println("Usage: Benchmark <filename> <runs>")
+				continue
+			}
+
+			runs, err := strconv.Atoi(words[2])
+			if err != nil || runs <= 0 {
+				fmt.Println("Invalid number of runs")
+				continue
+			}
+
+			if err := n.benchmark(words[1], runs); err != nil {
+				fmt.Println("Benchmark error:", err)
+			}
 		default:
 			fmt.Println("unknown command:", words[0])
 		}
@@ -91,12 +108,14 @@ func main() {
 }
 
 // lookup finds the K nodes closest to the file's hash (including ourselves),
-func (n *Node) lookup(filename string) error {
+func (n *Node) lookup(filename string) (int, time.Duration, error) {
 
 	id := hashString(filename)
-	owners := n.findClosestInNetwork(id)
+	searchStart := time.Now()
+	owners, rpcCalls := n.findClosestInNetwork(id)
+	searchTime := time.Since(searchStart)
 	owners = append(owners, n.SelfRef)
-	
+
 	sort.Slice(owners, func(i, j int) bool {
 		destI := distance(owners[i].ID, id)
 		destJ := distance(owners[j].ID, id)
@@ -110,6 +129,7 @@ func (n *Node) lookup(filename string) error {
 	for _, node := range owners {
 
 		var content string
+		rpcCalls++
 		if err := call(node.Address, "Node.GetFile", &filename, &content); err != nil {
 			fmt.Println("Node is down", node.Address, err)
 			continue
@@ -118,16 +138,16 @@ func (n *Node) lookup(filename string) error {
 		log.Println("ID:", node.ID)
 		ip, port, err := net.SplitHostPort(node.Address)
 		if err != nil {
-			return err
+			return rpcCalls, searchTime, err
 		}
 		log.Println("IP:", ip)
 		log.Println("Port:", port)
 
 		log.Println("content of the file:", content)
-		return nil
+		return rpcCalls, searchTime, nil
 	}
 
-	return errors.New("file not found")
+	return rpcCalls, searchTime, errors.New("file not found")
 }
 
 // storeFile reads a local file and stores it on the K nodes closest to the
@@ -141,7 +161,7 @@ func (n *Node) storeFile(path string) error {
 		return err
 	}
 
-	owners := n.findClosestInNetwork(id)
+	owners, _ := n.findClosestInNetwork(id)
 	owners = append(owners, n.SelfRef)
 
 	sort.Slice(owners, func(i, j int) bool {
@@ -155,6 +175,7 @@ func (n *Node) storeFile(path string) error {
 	}
 
 	for _, node := range owners {
+		fmt.Println("Selected storage node:", node.Address)
 		if node.ID.Cmp(n.SelfRef.ID) == 0 {
 			n.mu.Lock()
 			// save lockl
@@ -168,6 +189,7 @@ func (n *Node) storeFile(path string) error {
 			fmt.Println("store failed on", node.Address, err)
 			continue
 		}
+		fmt.Println("Store result:", ok, "on", node.Address)
 	}
 	return nil
 }
@@ -190,7 +212,7 @@ func (n *Node) printState() {
 
 	// buckets
 	for i := 0; i < len(n.Buckets); i++ {
-	
+
 		if len(n.Buckets[i]) == 0 {
 			continue
 		}
