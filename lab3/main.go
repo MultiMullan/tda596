@@ -153,13 +153,13 @@ func (n *Node) lookup(filename string) error {
 	}
 
 	fmt.Printf("Search time: %v, RPC calls: %d\n", searchTime, rpcCalls)
-	log.Println("ID:", succ.ID)
+	fmt.Println("ID:", succ.ID)
 	ip, port, err := net.SplitHostPort(succ.Address)
 	if err != nil {
 		return err
 	}
-	log.Println("IP:", ip)
-	log.Println("Port:", port)
+	fmt.Println("IP:", ip)
+	fmt.Println("Port:", port)
 
 	var content string
 	err = call(succ.Address, "Node.GetFile", &filename, &content)
@@ -167,7 +167,7 @@ func (n *Node) lookup(filename string) error {
 		return err
 	}
 
-	log.Println("content of the file:", content)
+	fmt.Println("content of the file:", content)
 	fmt.Printf("Total lookup time: %v\n", time.Since(lookupStart))
 	return nil
 }
@@ -210,26 +210,35 @@ func (n *Node) storeFile(path string) error {
 }
 
 func (n *Node) replicateFiles() {
-
+ 
+	// copy our files to every node in the successor list (r replicas),
+	// so files survive up to r-1 consecutive failures
 	n.mu.Lock()
 	self := n.SelfRef
-	succ := n.Successors[0]
+	succs := make([]NodeRef, len(n.Successors))
+	copy(succs, n.Successors)
+	
 	copyFile := make(map[string]string)
 	for name, content := range n.Files {
 		copyFile[name] = content
 	}
 	n.mu.Unlock()
-	if succ.Address == self.Address {
-		return
-	}
-	for name, content := range copyFile {
-		args := StoreArgs{Name: name, Content: content}
-		var ok bool
-		if err := call(succ.Address, "Node.StoreBackup", &args, &ok); err != nil {
-			return
+ 
+	done := map[string]bool{self.Address: true}
+	for _, succ := range succs {
+		if done[succ.Address] {
+			continue
+		}
+		done[succ.Address] = true
+		for name, content := range copyFile {
+			args := StoreArgs{Name: name, Content: content}
+			var ok bool
+			if err := call(succ.Address, "Node.StoreBackup", &args, &ok); err != nil {
+				break // this successor is down; try the next one
+			}
 		}
 	}
-
+ 
 }
 
 // printState: print self, successors, fingers (repeats skipped), files, predecessor.
@@ -245,19 +254,19 @@ func (n *Node) printState() {
 		log.Println("Failed to parse successor", n.SelfRef.Address)
 		return
 	}
-	log.Println("SelfRef IP:", ip)
-	log.Println("SelfRef P:", port)
+	fmt.Println("SelfRef IP:", ip)
+	fmt.Println("SelfRef P:", port)
 
 	for i := 0; i < len(n.Successors); i++ {
-		log.Println("Each successor ID:", n.Successors[i].ID)
+		fmt.Println("Each successor ID:", n.Successors[i].ID)
 
 		succIP, succPort, err := net.SplitHostPort(n.Successors[i].Address)
 		if err != nil {
-			log.Println("Failed to parse successor", i, n.Successors[i].Address, err)
+			fmt.Println("Failed to parse successor", i, n.Successors[i].Address, err)
 			continue
 		}
-		log.Println("Each successor IP:", succIP)
-		log.Println("Each successor Port:", succPort)
+		fmt.Println("Each successor IP:", succIP)
+		fmt.Println("Each successor Port:", succPort)
 
 	}
 
@@ -265,29 +274,29 @@ func (n *Node) printState() {
 		if i > 1 && n.FingerTable[i].Address == n.FingerTable[i-1].Address {
 			continue
 		}
-		log.Println("Finger", i, "ID:", n.FingerTable[i].ID)
+		fmt.Println("Finger", i, "ID:", n.FingerTable[i].ID)
 
 		finIP, finPort, err := net.SplitHostPort(n.FingerTable[i].Address)
 		if err != nil {
 			log.Println("Failed to parse FingerTable", i, n.FingerTable[i].Address, err)
 			continue
 		}
-		log.Println("Each finger table IP:", finIP)
-		log.Println("Each finger table Port:", finPort)
+		fmt.Println("Each finger table IP:", finIP)
+		fmt.Println("Each finger table Port:", finPort)
 
 	}
 
 	for name := range n.Files {
-		log.Println("Stored file:", name)
+		fmt.Println("Stored file:", name)
 	}
 
 	for name := range n.BackFiles {
-		log.Println("Stored BackFiles:", name)
+		fmt.Println("Stored BackFiles:", name)
 	}
 
 	if n.Predecessor != nil {
-		log.Println("Predecessor:", n.Predecessor.Address)
+		fmt.Println("Predecessor:", n.Predecessor.Address)
 	} else {
-		log.Println("Predecessor: none")
+		fmt.Println("Predecessor: none")
 	}
 }

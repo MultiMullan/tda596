@@ -254,22 +254,51 @@ func (n *Node) check_predecessor() {
 	}
 }
 
+ 
 // best finger before id
 // closestPrecedingNode: the farthest finger that is still before id.
 func (n *Node) closestPrecedingNode(id *big.Int) NodeRef {
-
+ 
+	// copy state, then check liveness without holding the lock
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	succ := n.Successors[0]
-	self := n.SelfRef.ID
+	self := n.SelfRef
+	fingers := make([]NodeRef, len(n.FingerTable))
+	copy(fingers, n.FingerTable)
+	succs := make([]NodeRef, len(n.Successors))
+	copy(succs, n.Successors)
+	n.mu.Unlock()
+ 
+	// candidates: fingers from far to near, then the successor list
+	candidates := []NodeRef{}
 	for i := M; i > 0; i-- {
-		if between(n.FingerTable[i].ID, self, id, false) {
-			return n.FingerTable[i]
+		candidates = append(candidates, fingers[i])
+	}
+	for i := len(succs) - 1; i >= 0; i-- {
+		candidates = append(candidates, succs[i])
+	}
+ 
+	tried := map[string]bool{}
+	for _, c := range candidates {
+		if tried[c.Address] || !between(c.ID, self.ID, id, false) {
+			continue
+		}
+		tried[c.Address] = true
+		var a, r bool
+		if call(c.Address, "Node.Ping", &a, &r) == nil {
+			return c
+		}
+		// skip dead fingers; fix_fingers will replace them
+	}
+	// no live candidate: fall back to the first live successor
+	for _, s := range succs {
+		var a, r bool
+		if s.Address == self.Address || call(s.Address, "Node.Ping", &a, &r) == nil {
+			return s
 		}
 	}
-	return succ
-
+	return self
 }
+ 
 
 // iterative lookup loop (maxSteps)
 // find returns the successor of id by asking nodes one by one (iterative).
