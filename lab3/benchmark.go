@@ -3,13 +3,20 @@ package main
 import (
 	"encoding/csv"
 	"fmt"
+	"net"
 	"os"
+	"sort"
 	"strconv"
 	"time"
 )
 
+// benchmark runs Lookup `runs` times and writes one row per run to
+// kademlia_results_<port>.csv. A failed lookup is recorded, not fatal.
+// At the end it prints mean / median / max for the report.
 func (n *Node) benchmark(filename string, runs int) error {
-	file, err := os.Create("kademlia_results.csv")
+	_, port, _ := net.SplitHostPort(n.SelfRef.Address)
+	name := "kademlia_results_" + port + ".csv"
+	file, err := os.Create(name)
 	if err != nil {
 		return err
 	}
@@ -17,48 +24,49 @@ func (n *Node) benchmark(filename string, runs int) error {
 
 	writer := csv.NewWriter(file)
 	defer writer.Flush()
+	writer.Write([]string{"Run", "SearchTime_ms", "TotalLookupTime_ms", "RPCCalls", "Found"})
 
-	if err := writer.Write([]string{
-		"Run",
-		"SearchTime_ms",
-		"TotalLookupTime_ms",
-		"RPCCalls",
-	}); err != nil {
-		return err
-	}
-
+	var search, total, rpcs []float64
+	failed := 0
 	for i := 1; i <= runs; i++ {
-		lookupStart := time.Now()
-
+		start := time.Now()
 		rpcCalls, searchTime, err := n.lookup(filename)
+		totalTime := time.Since(start)
+
+		found := "yes"
 		if err != nil {
-			return fmt.Errorf("run %d: %w", i, err)
+			found = "no"
+			failed++
 		}
-
-		totalTime := time.Since(lookupStart)
-
-		record := []string{
-			strconv.Itoa(i),
-			strconv.FormatFloat(float64(searchTime.Nanoseconds())/1e6, 'f', 3, 64),
-			strconv.FormatFloat(float64(totalTime.Nanoseconds())/1e6, 'f', 3, 64),
-			strconv.Itoa(rpcCalls),
-		}
-
-		if err := writer.Write(record); err != nil {
-			return err
-		}
-
-		writer.Flush()
-		if err := writer.Error(); err != nil {
-			return err
-		}
-
-		fmt.Printf(
-			"Run %d/%d | Search: %v | Total: %v | RPC: %d\n",
-			i, runs, searchTime, totalTime, rpcCalls,
-		)
+		s := float64(searchTime.Microseconds()) / 1000
+		t := float64(totalTime.Microseconds()) / 1000
+		writer.Write([]string{strconv.Itoa(i),
+			strconv.FormatFloat(s, 'f', 3, 64),
+			strconv.FormatFloat(t, 'f', 3, 64),
+			strconv.Itoa(rpcCalls), found})
+		search = append(search, s)
+		total = append(total, t)
+		rpcs = append(rpcs, float64(rpcCalls))
 	}
+	writer.Flush()
 
-	fmt.Println("Benchmark completed. Results saved to kademlia_results.csv")
-	return nil
+	fmt.Println("Results saved to", name)
+	summary("search ms", search)
+	summary("total ms", total)
+	summary("RPC calls", rpcs)
+	fmt.Printf("failed lookups: %d of %d\n", failed, runs)
+	return writer.Error()
+}
+
+// summary prints mean, median and max of a list of numbers.
+func summary(label string, v []float64) {
+	if len(v) == 0 {
+		return
+	}
+	sort.Float64s(v)
+	sum := 0.0
+	for _, x := range v {
+		sum += x
+	}
+	fmt.Printf("%-10s mean=%.2f median=%.2f max=%.2f\n", label, sum/float64(len(v)), v[len(v)/2], v[len(v)-1])
 }
